@@ -14,9 +14,13 @@ export function validRaceDate(value:string):boolean {
 }
 
 /** Dates are calendar dates in Sao Paulo, never parsed as local midnight. */
-export function nextUpcomingRace(races:AthleteRace[],today:string):AthleteRace|undefined {
+export function upcomingRaces(races:AthleteRace[],today:string):AthleteRace[] {
   return races.filter(race=>race.status!=="Descartada"&&validRaceDate(race.race_date)&&race.race_date>=today)
-    .sort((a,b)=>a.race_date.localeCompare(b.race_date)||a.id.localeCompare(b.id))[0];
+    .sort((a,b)=>a.race_date.localeCompare(b.race_date)||a.id.localeCompare(b.id));
+}
+
+export function nextUpcomingRace(races:AthleteRace[],today:string):AthleteRace|undefined {
+  return upcomingRaces(races,today)[0];
 }
 
 export const raceDateLabel=(value:string)=>validRaceDate(value)?value.split("-").reverse().join("/"):"Data não informada";

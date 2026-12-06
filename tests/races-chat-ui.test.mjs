@@ -8,15 +8,15 @@ import {build} from 'esbuild';
 
 const chrome='/usr/bin/google-chrome';
 const available=await access(chrome).then(()=>true,()=>false);
-test('browser registers multiple student races, shows the next race and exchanges workout replies without losing drafts',{skip:!available},async()=>{
+test('browser registers multiple student races, shows upcoming race cards and exchanges workout replies without losing drafts',{skip:!available},async()=>{
  const source=await readFile('app/ZonasAppClient.tsx','utf8');
  const save=source.slice(source.indexOf('  const saveRaceRecord=async('),source.indexOf('\n  const saveIntegration=',source.indexOf('  const saveRaceRecord=async(')));
  const racePage=source.slice(source.indexOf('    {tab==="Mais"&&moreView==="races"'),source.indexOf('\n    {tab==="Hoje"&&showTraining'));
  const dir=await mkdtemp(join(tmpdir(),'zonas-races-chat-'));
  const script=`
  import {useState} from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
- import {api,describeError} from './app/api-client';import NextRaceCard from './app/NextRaceCard';import StudentRaceList from './app/StudentRaceList';import WorkoutChat from './app/WorkoutChat';
- import {nextUpcomingRace} from './shared/races';
+ import {api,describeError} from './app/api-client';import UpcomingRaceCards from './app/UpcomingRaceCards';import StudentRaceList from './app/StudentRaceList';import WorkoutChat from './app/WorkoutChat';
+ import {daysUntilRace,nextUpcomingRace,saoPauloDate} from './shared/races';
  let raceDataOnServer=[],messages=[{id:'legacy',author_role:'coach',body:'Controle o ritmo no início.',created_at:1000}],calls=[],failRace=false,failMessage=false,duplicateAck=false,failCard=false,holdMessages=false,resolveOldMessages;
  const avise=()=>{};
  window.fetch=async(path,options={})=>{
@@ -33,7 +33,7 @@ test('browser registers multiple student races, shows the next race and exchange
    if(options.method==='POST'){
     const body=JSON.parse(options.body);
     if('athleteName' in body||failRace)return Response.json({error:'unexpected_field'},{status:400});
-    raceDataOnServer.push({id:'race'+raceDataOnServer.length,name:body.name,race_date:body.raceDate,distance:body.distance,city:body.city,status:'Aguardando análise'});
+    raceDataOnServer.push({id:'race'+raceDataOnServer.length,name:body.name,race_date:body.raceDate,distance:body.distance,city:body.city,goal:body.goal,status:'Aguardando análise'});
     return Response.json({id:raceDataOnServer.at(-1).id},{status:201});
    }
    if(failCard){failCard=false;return Response.json({error:'database_unavailable'},{status:503})}
@@ -62,6 +62,7 @@ test('browser registers multiple student races, shows the next race and exchange
   mount(<StudentRacePage/>);
   let fields=document.querySelectorAll('.race-record-form:not(.compact) input');
   await set(fields[0],'Prova de janeiro');await set(fields[1],'2099-01-10');
+  await set(fields[2],'Curitiba');await set(fields[3],'Completar em 50 minutos');
   await click(button('Enviar prova ao treinador'));await until(()=>document.querySelectorAll('.student-race-list article').length===1);
   check(fields[0].value===''&&fields[1].value==='','form resets for another race');
   fields=document.querySelectorAll('.race-record-form:not(.compact) input');
@@ -71,15 +72,21 @@ test('browser registers multiple student races, shows the next race and exchange
   check(document.querySelector('.race-record-head').textContent.includes('Prova de janeiro'),'next race remains nearest date');
   failRace=true;await set(fields[0],'Rascunho preservado');await set(fields[1],'2099-03-10');await click(button('Enviar prova ao treinador'));
   check(fields[0].value==='Rascunho preservado','failed race submit retains fields');failRace=false;
-  stage='next race card';
+  stage='upcoming race cards';
   raceDataOnServer.push({id:'past',name:'Prova antiga',race_date:'2000-01-01',distance:'5 km'}, {id:'discarded',name:'Descartada',race_date:'2098-12-01',distance:'5 km',status:'Descartada'});
-  failCard=true;mount(<NextRaceCard key="race-card" athleteName="Aluno Teste"/>);
+  raceDataOnServer.reverse();
+  failCard=true;mount(<aside className="drawer workout-drawer"><UpcomingRaceCards athleteName="Aluno Teste"/></aside>);
   await until(()=>button('Tentar novamente'));await click(button('Tentar novamente'));
-  await until(()=>document.querySelector('.next-race-card h3'));
-  const card=document.querySelector('.next-race-card');check(card.textContent.includes('Prova de janeiro')&&card.textContent.includes('10/01/2099')&&card.textContent.includes('10 km'),'card shows next eligible race date, name, distance');
-  check(!card.textContent.includes('Prova antiga')&&!card.textContent.includes('Descartada'),'past and discarded excluded');
-  check(calls.some(call=>call.path.includes('athlete=Aluno%20Teste')),'card scoped to selected athlete');
-  check(card.scrollWidth<=card.clientWidth+1,'race card fits mobile viewport');
+  await until(()=>document.querySelector('.upcoming-race-card h3'));
+  const cards=[...document.querySelectorAll('.upcoming-race-card')];
+  check(cards.length===2,'one card per upcoming race excludes past and discarded entries');
+  check(cards[0].querySelector('h3').textContent==='Prova de janeiro'&&cards[1].querySelector('h3').textContent==='Meia de fevereiro','cards are ordered by date');
+  check(cards[0].textContent.includes('10/01/2099')&&cards[1].textContent.includes('14/02/2099'),'each card shows its own race date');
+  check(['10 km','Curitiba','Completar em 50 minutos','Aguardando análise'].every(detail=>cards[0].textContent.includes(detail)),'card shows race summary');
+  const today=saoPauloDate(new Date());
+  check(cards.every(card=>card.querySelector('header b').textContent==='Em '+daysUntilRace(card.querySelector('time').dateTime,today)+' dias'),'each card shows its own countdown');
+  check(calls.some(call=>call.path.includes('athlete=Aluno%20Teste')),'cards scoped to selected athlete');
+  check(cards.every(card=>card.scrollWidth<=card.clientWidth+1),'race cards fit mobile viewport');
   stage='workout chat';holdMessages=true;
   mount(<WorkoutChat key="student" executionId="execution-1" student initiallyOpen/>);
   await until(()=>resolveOldMessages&&document.querySelector('.workout-chat textarea'));
@@ -104,7 +111,7 @@ test('browser registers multiple student races, shows the next race and exchange
   const compiled=await build({stdin:{contents:script,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic'});
   await writeFile(join(dir,'test.js'),compiled.outputFiles[0].text);
   await writeFile(join(dir,'globals.css'),await readFile('app/globals.css'));await writeFile(join(dir,'overrides.css'),await readFile('app/overrides.css'));
-  await writeFile(join(dir,'index.html'),'<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="globals.css"><div id="app"></div><pre id="results"></pre><script src="test.js"></script>');
+  await writeFile(join(dir,'index.html'),'<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="globals.css"><link rel="stylesheet" href="overrides.css"><div id="app"></div><pre id="results"></pre><script src="test.js"></script>');
   const result=spawnSync(chrome,['--headless','--no-sandbox','--disable-gpu','--no-first-run',`--user-data-dir=${join(dir,'profile')}`,'--window-size=390,844','--virtual-time-budget=20000','--dump-dom',`file://${join(dir,'index.html')}`],{encoding:'utf8',timeout:30000,maxBuffer:2*1024*1024});
   const match=result.stdout?.match(/<pre id="results">(.*?)<\/pre>/);assert.ok(match?.[1],`browser did not finish: ${result.error||result.stderr?.slice(-400)}`);
   const outcome=JSON.parse(match[1].replace(/&quot;/g,'"').replace(/&amp;/g,'&'));assert.equal(outcome.passed,true,`${outcome.stage}: ${outcome.error}`);

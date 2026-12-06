@@ -2994,16 +2994,19 @@ p, span, b, strong, small, em, li, td, th, label {
   margin: 18px 0;
 }
 
-.workout-drawer>.next-race-card { order:1; }
-.next-race-card { margin:12px 0; padding:16px; border:1px solid var(--gold); border-radius:var(--radius-md); background:var(--panel); color:var(--text); }
-.next-race-card header,.student-race-list>header,.student-race-list article>header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
-.next-race-card h3,.student-race-list h3 { margin:8px 0; overflow-wrap:anywhere; }
-.next-race-card header>b { color:var(--gold); font-size:var(--fs-sm); }
-.next-race-card dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr)); gap:12px; margin:12px 0; }
-.next-race-card dt,.student-race-list small { color:var(--muted); font-size:var(--fs-xs); }
-.next-race-card dd { margin:4px 0 0; font-weight:700; }
-.next-race-card p { margin:8px 0 0; color:var(--muted); font-size:var(--fs-sm); overflow-wrap:anywhere; }
-.next-race-card button { min-height:44px; }
+.workout-drawer>.upcoming-races { order:1; }
+.upcoming-races { display:grid; gap:8px; min-width:0; margin:12px 0; }
+.upcoming-race-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px; }
+.upcoming-race-card { padding:16px; border:1px solid var(--gold); border-radius:var(--radius-md); background:var(--panel); color:var(--text); }
+.upcoming-race-card header,.student-race-list>header,.student-race-list article>header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+.upcoming-race-card h3,.student-race-list h3 { margin:8px 0; overflow-wrap:anywhere; }
+.upcoming-race-card header>b { color:var(--gold); font-size:var(--fs-sm); }
+.upcoming-race-card dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,92px),1fr)); gap:12px; margin:12px 0; }
+.upcoming-race-card dt,.student-race-list small { color:var(--muted); font-size:var(--fs-xs); }
+.upcoming-race-card dd { margin:4px 0 0; font-weight:700; overflow-wrap:anywhere; }
+.upcoming-races p { margin:8px 0 0; color:var(--muted); font-size:var(--fs-sm); overflow-wrap:anywhere; }
+.upcoming-races>p { margin:0; }
+.upcoming-race-card button { min-height:44px; }
 .student-race-list { margin:20px 0; }
 .student-race-list h2 { margin:0; font-size:var(--fs-lg); }
 .student-race-list article { margin:10px 0; padding:16px; border:1px solid var(--line); border-radius:var(--radius-md); background:var(--panel); }

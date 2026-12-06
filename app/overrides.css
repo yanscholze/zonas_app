@@ -815,6 +815,7 @@
     grid-column: 1/-1;
   }
   .workout-drawer>.workout-target,
+  .workout-drawer>.upcoming-races,
   .workout-drawer>.written-workout-converter,
   .workout-drawer>.quick-workout-models,
   .workout-drawer>.workout-completeness,
