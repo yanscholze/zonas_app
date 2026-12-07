@@ -8,19 +8,25 @@ import {build} from 'esbuild';
 
 const chrome='/usr/bin/google-chrome';
 const available=await access(chrome).then(()=>true,()=>false);
-test('browser registers multiple student races, shows upcoming race cards and exchanges workout replies without losing drafts',{skip:!available},async()=>{
+test('browser registers multiple races, shows them in the coach calendar and exchanges workout replies without losing drafts',{skip:!available},async()=>{
  const source=await readFile('app/ZonasAppClient.tsx','utf8');
  const save=source.slice(source.indexOf('  const saveRaceRecord=async('),source.indexOf('\n  const saveIntegration=',source.indexOf('  const saveRaceRecord=async(')));
  const racePage=source.slice(source.indexOf('    {tab==="Mais"&&moreView==="races"'),source.indexOf('\n    {tab==="Hoje"&&showTraining'));
  const dir=await mkdtemp(join(tmpdir(),'zonas-races-chat-'));
  const script=`
  import {useState} from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
- import {api,describeError} from './app/api-client';import UpcomingRaceCards from './app/UpcomingRaceCards';import StudentRaceList from './app/StudentRaceList';import WorkoutChat from './app/WorkoutChat';
+ import {api,describeError} from './app/api-client';import ZonasAppClient from './app/ZonasAppClient';import StudentRaceList from './app/StudentRaceList';import WorkoutChat from './app/WorkoutChat';
  import {daysUntilRace,nextUpcomingRace,saoPauloDate} from './shared/races';
  let raceDataOnServer=[],messages=[{id:'legacy',author_role:'coach',body:'Controle o ritmo no início.',created_at:1000}],calls=[],failRace=false,failMessage=false,duplicateAck=false,failCard=false,holdMessages=false,resolveOldMessages;
+ let resolveOtherRaces;
+ const athletes=['Aluno Teste','Outro Aluno'].map(name=>({name,initials:'AT',distance:'5 km',saved_plan:'5 km Bronze'}));
+ const coach={authenticated:true,role:'coach',name:'Treinador Teste',email:'treinador@example.com',mustChangePassword:false};
  const avise=()=>{};
  window.fetch=async(path,options={})=>{
   calls.push({path,options});
+  if(path==='/api/athletes')return Response.json({athletes});
+  if(path.startsWith('/api/training-weeks?'))return Response.json({weeks:[],week:null});
+  if(['/api/pain-reports','/api/performance-tests','/api/access-requests'].includes(path))return Response.json({});
   if(path.includes('workout-messages')){
    if(options.method==='POST'){
     if(failMessage)return Response.json({error:'database_unavailable'},{status:503});
@@ -36,7 +42,9 @@ test('browser registers multiple student races, shows upcoming race cards and ex
     raceDataOnServer.push({id:'race'+raceDataOnServer.length,name:body.name,race_date:body.raceDate,distance:body.distance,city:body.city,goal:body.goal,status:'Aguardando análise'});
     return Response.json({id:raceDataOnServer.at(-1).id},{status:201});
    }
-   if(failCard){failCard=false;return Response.json({error:'database_unavailable'},{status:503})}
+   const athlete=new URL(path,'https://zonasapp.test').searchParams.get('athlete');
+   if(athlete==='Outro Aluno')return new Promise(resolve=>resolveOtherRaces=()=>resolve(Response.json({races:[{id:'other',name:'Corrida de março',race_date:'2099-03-20',distance:'5 km'}]})));
+   if(athlete==='Aluno Teste'&&failCard){failCard=false;return Response.json({error:'database_unavailable'},{status:503})}
    return Response.json({races:[...raceDataOnServer],records:[]});
   }
   throw new Error('Unexpected route '+path);
@@ -72,13 +80,18 @@ test('browser registers multiple student races, shows upcoming race cards and ex
   check(document.querySelector('.race-record-head').textContent.includes('Prova de janeiro'),'next race remains nearest date');
   failRace=true;await set(fields[0],'Rascunho preservado');await set(fields[1],'2099-03-10');await click(button('Enviar prova ao treinador'));
   check(fields[0].value==='Rascunho preservado','failed race submit retains fields');failRace=false;
-  stage='upcoming race cards';
+  stage='upcoming race cards in coach calendar';
   raceDataOnServer.push({id:'past',name:'Prova antiga',race_date:'2000-01-01',distance:'5 km'}, {id:'discarded',name:'Descartada',race_date:'2098-12-01',distance:'5 km',status:'Descartada'});
   raceDataOnServer.reverse();
-  failCard=true;mount(<aside className="drawer workout-drawer"><UpcomingRaceCards athleteName="Aluno Teste"/></aside>);
+  failCard=true;mount(<ZonasAppClient session={coach}/>);
+  await click(button('Calendário'));
   await until(()=>button('Tentar novamente'));await click(button('Tentar novamente'));
-  await until(()=>document.querySelector('.upcoming-race-card h3'));
-  const cards=[...document.querySelectorAll('.upcoming-race-card')];
+  await until(()=>document.querySelector('.weekly-planner .upcoming-race-card h3'));
+  const raceSection=document.querySelector('.weekly-planner > .upcoming-races');
+  const weekGrid=document.querySelector('.weekly-planner > .week');
+  check(raceSection.previousElementSibling.matches('.athlete-week-head'),'race section follows the student selector');
+  check(raceSection.getBoundingClientRect().bottom<=weekGrid.getBoundingClientRect().top,'race section is above the workouts');
+  const cards=[...raceSection.querySelectorAll('.upcoming-race-card')];
   check(cards.length===2,'one card per upcoming race excludes past and discarded entries');
   check(cards[0].querySelector('h3').textContent==='Prova de janeiro'&&cards[1].querySelector('h3').textContent==='Meia de fevereiro','cards are ordered by date');
   check(cards[0].textContent.includes('10/01/2099')&&cards[1].textContent.includes('14/02/2099'),'each card shows its own race date');
@@ -87,6 +100,13 @@ test('browser registers multiple student races, shows upcoming race cards and ex
   check(cards.every(card=>card.querySelector('header b').textContent==='Em '+daysUntilRace(card.querySelector('time').dateTime,today)+' dias'),'each card shows its own countdown');
   check(calls.some(call=>call.path.includes('athlete=Aluno%20Teste')),'cards scoped to selected athlete');
   check(cards.every(card=>card.scrollWidth<=card.clientWidth+1),'race cards fit mobile viewport');
+  const selector=document.querySelector('.athlete-week-head select');
+  flushSync(()=>{selector.value='Outro Aluno';selector.dispatchEvent(new Event('change',{bubbles:true}))});
+  await until(()=>resolveOtherRaces);
+  check(!document.querySelector('.weekly-planner .upcoming-race-card h3'),'prior student cards disappear while the new selection loads');
+  resolveOtherRaces();
+  await until(()=>document.querySelector('.weekly-planner .upcoming-race-card h3')?.textContent==='Corrida de março');
+  check(document.querySelectorAll('.weekly-planner .upcoming-race-card h3').length===1,'only the new student race is displayed');
   stage='workout chat';holdMessages=true;
   mount(<WorkoutChat key="student" executionId="execution-1" student initiallyOpen/>);
   await until(()=>resolveOldMessages&&document.querySelector('.workout-chat textarea'));

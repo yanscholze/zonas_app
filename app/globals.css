@@ -2996,6 +2996,7 @@ p, span, b, strong, small, em, li, td, th, label {
 
 .workout-drawer>.upcoming-races { order:1; }
 .upcoming-races { display:grid; gap:8px; min-width:0; margin:12px 0; }
+.weekly-planner>.upcoming-races { margin:12px 15px 0; }
 .upcoming-race-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px; }
 .upcoming-race-card { padding:16px; border:1px solid var(--gold); border-radius:var(--radius-md); background:var(--panel); color:var(--text); }
 .upcoming-race-card header,.student-race-list>header,.student-race-list article>header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
