@@ -1171,7 +1171,7 @@ test("lets the coach preview the exact experience of any selected athlete", asyn
   assert.match(source, /previewAthleteName/);
   assert.match(source, /PRÉVIA DO PROFESSOR/);
   assert.match(source, /Visualizando como aluno/);
-  assert.match(source, /<StudentView onBack=\{\(\) => setStudent\(false\)\} athleteName=/);
+  assert.match(source, /<StudentView key=\{previewAthleteName.*?\} onBack=\{\(\) => setStudent\(false\)\} athleteName=/);
   assert.match(source, /athleteRecords\.map\(athlete=><option/);
   assert.match(css, /\.coach-student-preview/);
 });
@@ -1258,7 +1258,8 @@ test("uses permanent library edits when loading or advancing an athlete week", a
 test("links the structured workout to an athlete and shows the released steps to the student", async () => {
   const source = await readFile(new URL("../app/ZonasAppClient.tsx", import.meta.url), "utf8");
   assert.match(source, /TREINO DE \{athleteName\.toUpperCase\(\)\} · \{day\}/);
-  assert.match(source, /steps:saveEditorSteps\(steps,savedPace\)/);
+  assert.match(source, /const savedSteps=saveEditorSteps\(steps,savedPace\)/);
+  assert.match(source, /steps:savedSteps/);
   assert.match(source, /value="km">Distância \(km\)<\/option>/);
   assert.match(source, /value="m">Distância \(m\)<\/option>/);
   assert.match(source, /addSimple\("Aquecimento"\)/);
@@ -1301,7 +1302,7 @@ test("allows a continuous workout without mandatory repeats or fixed blocks", as
   const source = await readFile(new URL("../app/ZonasAppClient.tsx", import.meta.url), "utf8");
   assert.match(source, /current\.filter\(item=>item\.id!==step\.id\)/);
   assert.match(source, /Treino contínuo/);
-  assert.match(source, /steps:saveEditorSteps\(steps,savedPace\)/);
+  assert.match(source, /steps:savedSteps/);
   assert.match(source, /const hasSteps=steps\.length>0/);
 
 });
@@ -2063,7 +2064,7 @@ test("shows only the real released workout for the current Brazilian day", async
   const source = await readFile(new URL("../app/ZonasAppClient.tsx", import.meta.url), "utf8");
   const workerSource = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
   assert.match(source, /function brazilCalendar\(\)/);
-  assert.match(source, /const todaySession=completeSessionForStudent\(savedSessions\?\.\[today\.key\]\)/);
+  assert.match(source, /const todaySession=savedSessions\?\.\[today\.key\]/);
   assert.match(source, /function completeSessionForStudent/);
   assert.match(source, /Ver treino completo/);
   assert.match(source, /Aquecimento/);
@@ -4186,7 +4187,7 @@ test("o editor representa Livre como ausência de zona e mantém o seletor", asy
   const source = await readFile(new URL("../app/ZonasAppClient.tsx", import.meta.url), "utf8");
   const editor = await readFile(new URL("../shared/workout-editor.ts", import.meta.url), "utf8");
   assert.match(source, /<option value=\{FREE_ZONE\}>Livre<\/option>/);
-  assert.match(source, /steps:saveEditorSteps\(steps,savedPace\)/);
+  assert.match(source, /const savedSteps=saveEditorSteps\(steps,savedPace\)/);
   assert.match(editor, /value === FREE_ZONE \? null : value/);
 
 });

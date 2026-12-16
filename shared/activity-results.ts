@@ -180,6 +180,30 @@ export function expandStages(steps: unknown): PlannedStage[] {
   return stages;
 }
 
+/** Calcula o volume a partir do tipo de etapa e do centro da faixa prescrita. */
+export function estimateWorkoutVolume(
+  stages: readonly PlannedStage[],
+  paceForZone?: (zone: string) => number | undefined,
+): { estimatedSeconds: number | null; estimatedMeters: number | null } {
+  let estimatedSeconds = stages.length ? 0 : null;
+  let estimatedMeters = stages.length ? 0 : null;
+
+  for (const stage of stages) {
+    const fast = stage.paceFastSeconds;
+    const slow = stage.paceSlowSeconds;
+    const pace = positive(paceForZone
+      ? (stage.zone ? paceForZone(stage.zone) : null)
+      : (fast !== null && slow !== null ? (fast + slow) / 2 : null));
+    // O Garmin encerra a etapa por distância quando ambos os campos estão preenchidos.
+    const seconds = stage.meters === null ? stage.seconds : pace === null ? null : stage.meters * pace / 1000;
+    const meters = stage.meters ?? (stage.seconds === null || pace === null ? null : stage.seconds * 1000 / pace);
+    estimatedSeconds = estimatedSeconds === null || seconds === null ? null : estimatedSeconds + seconds;
+    estimatedMeters = estimatedMeters === null || meters === null ? null : estimatedMeters + meters;
+  }
+
+  return { estimatedSeconds, estimatedMeters };
+}
+
 function rows(value: unknown): Record<string, unknown>[] {
   if (Array.isArray(value)) return value.map(object).filter(item => Object.keys(item).length > 0);
   const raw = object(value);

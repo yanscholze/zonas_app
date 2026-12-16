@@ -319,12 +319,47 @@ test('teacher defaults reach student and Garmin; personal zones win; Livre stays
  try{
   response=await f.request('/api/training-weeks','POST',{action:'publish',athleteName:'Aluno Teste',weekStart},coach);assert.equal(response.status,200);
   let steps=sent[0].workoutSegments[0].workoutSteps;assert.equal(steps[0].targetType.workoutTargetTypeKey,'pace.zone');assert.equal(steps[0].targetValueOne,2.5);assert.equal(steps[1].targetType.workoutTargetTypeKey,'no.target');assert.equal(steps[2].workoutSteps[0].targetType.workoutTargetTypeKey,'pace.zone');
+  assert.equal(sent[0].estimatedDistanceInMeters,null,'an untargeted time step makes the full distance unknown');
+  assert.equal(sent[0].estimatedDurationInSecs,360,'time is derived from all prescribed efforts and recoveries');
   insertZoneTest(f,'individual',referenceZones.map(z=>({...z,fast:z.fast+30,slow:z.slow+30})));
   body=await(await f.request('/api/student/performance-tests')).json();assert.equal(body.trainingZones[0].source,'individual');assert.equal(body.trainingZones[0].fast,390);
   // New body avoids submitting the exact same operation within the security dedupe window.
   f.insert('UPDATE request_deduplication SET expires_at=0');
   response=await f.request('/api/training-weeks','POST',{action:'publish',athleteName:'Aluno Teste',weekStart},coach);assert.equal(response.status,200);
   steps=sent[1].workoutSegments[0].workoutSteps;assert.equal(steps[0].targetValueOne,Number((1000/430).toFixed(6)));
+ }finally{globalThis.fetch=original;f.sqlite.close()}
+});
+
+test('Garmin sends 40 minutes in individual Z2 with a 5 km estimate even when the saved plan says 8 km',async()=>{
+ const f=await fixture(),coach='c'.repeat(64),now=Date.now();
+ const zones=referenceZones.map(zone=>zone.z==='Z2'?{...zone,slow:500,fast:460}:zone);
+ const session={...plan,durationMinutes:40,estimatedKm:8,steps:[{kind:'simple',label:'Rodagem',minutes:40,zone:'Z2',pace:'5:10–4:50/km'}]};
+ const original=globalThis.fetch;
+ const sent=[];
+ globalThis.fetch=async(url,options)=>{
+  if(String(url).endsWith('/workout-service/workout')){
+   sent.push(JSON.parse(options.body));
+   return Response.json({workoutId:456});
+  }
+  return Response.json({});
+ };
+ try{
+  assert.equal((await f.request('/api/training-zone-defaults','POST',{zones:referenceZones},coach)).status,200);
+  assert.equal((await f.request('/api/athlete-pace-zones','POST',{athleteName:'Aluno Teste',zones},coach)).status,200);
+  f.insert('UPDATE training_weeks SET sessions=?',JSON.stringify({[day]:session}));
+  f.insert("INSERT INTO external_integrations (id,athlete_name,provider,scopes,access_token_encrypted,refresh_token_encrypted,expires_at,status,updated_at) VALUES ('integration','Aluno Teste','Garmin','',?,'',?,'Conectado',?)",await encrypt('test-mobile-token'),now+3600000,now);
+  const response=await f.request('/api/training-weeks','POST',{action:'publish',athleteName:'Aluno Teste',weekStart},coach);
+  assert.equal((await response.json()).providers[0].status,'sent');
+  assert.equal(sent.length,1);
+  const [workout]=sent;
+  const [step]=workout.workoutSegments[0].workoutSteps;
+  assert.equal(step.endCondition.conditionTypeKey,'time');
+  assert.equal(step.endConditionValue,2400);
+  assert.equal(step.targetValueOne,2);
+  assert.equal(step.targetValueTwo,Number((1000/460).toFixed(6)));
+  assert.equal(workout.estimatedDurationInSecs,2400);
+  assert.equal(workout.estimatedDistanceInMeters,5000);
+  assert.deepEqual(JSON.parse(f.sqlite.prepare('SELECT sessions FROM training_weeks WHERE week_start=?').get(weekStart).sessions)[day],session);
  }finally{globalThis.fetch=original;f.sqlite.close()}
 });
 

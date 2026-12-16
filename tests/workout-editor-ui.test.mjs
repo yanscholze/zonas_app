@@ -18,9 +18,13 @@ test('real mobile editor moves, duplicates, removes, edits, saves and reopens st
  import {useEffect,useState} from 'react';
  import {createRoot} from 'react-dom/client';
  import {FREE_ZONE,readEditorSteps,saveEditorSteps,moveEditorStep} from './shared/workout-editor';
+ import {expandStages,estimateWorkoutVolume} from './shared/activity-results';
  const UpcomingRaceCards=()=>null;
  const avise=()=>{};const parsedList=value=>Array.isArray(value)?value:[];const paceInput=value=>String(value);
- window.fetch=async()=>({ok:true,json:async()=>({tests:[],trainingZones:[]})});
+ let holdPaces=false,finishPaces;
+ window.fetch=async()=>holdPaces
+   ? new Promise(resolve=>finishPaces=()=>resolve(Response.json({tests:[],trainingZones:[{z:'Z2',slow:500,fast:460}]})))
+   : Response.json({tests:[],trainingZones:[]});
  ${parser}
  ${drawer}
  const initial={type:'Treino estruturado',description:'',title:'Misto',steps:[
@@ -75,6 +79,18 @@ test('real mobile editor moves, duplicates, removes, edits, saves and reopens st
  check(!document.querySelector('footer .gold').disabled,'single optional stage can be saved');
  await click(document.querySelector('footer .gold'));
  check(saved.steps.length===1&&saved.steps[0].label==='Desaquecimento','no compulsory main or warmup');
+ holdPaces=true;
+ mount({...initial,durationMinutes:40,estimatedKm:8,steps:[{kind:'simple',label:'Rodagem',minutes:40,zone:'Z2'}]},'paced');
+ await wait();
+ const estimate=()=>document.querySelector('.summary span:nth-child(2) b').textContent;
+ check(estimate()==='—','estimate stays blank while the individual pace loads');
+ await click(document.querySelector('footer .gold'));
+ check(saved.estimatedKm===undefined&&saved.durationMinutes===40,'saving while loading keeps the prescribed time and does not invent a distance');
+ finishPaces();
+ for(let attempt=0;attempt<15&&estimate()==='—';attempt++)await wait();
+ check(estimate()==='5,0 km','40 minutes in the individual Z2 estimates 5 km');
+ await click(document.querySelector('footer .gold'));
+ check(saved.estimatedKm===5&&saved.durationMinutes===40,'saving replaces the stale estimate with the individual calculation');
  document.getElementById('results').textContent=JSON.stringify({passed:true,stages:labels()});
  }catch(error){document.getElementById('results').textContent=JSON.stringify({passed:false,error:String(error)})}})();
  `;

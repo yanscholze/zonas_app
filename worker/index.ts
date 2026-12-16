@@ -5,7 +5,7 @@ import { treinoParaGarmin } from "./garmin-treino";
 import { entrar as entrarNoGarmin, renovar as renovarGarmin, subirTreino as subirTreinoNoGarmin, agendarTreino as agendarTreinoNoGarmin, listarAtividades as listarAtividadesGarmin, lerAtividade as lerAtividadeGarmin, type Sessao as GarminSessao } from "./garmin-conexao";
 import { effectivePaceZones, parsePaceZones, validPaceZone } from "../shared/training-zones";
 import { calculateWorkoutAccuracy } from "../shared/workout-accuracy";
-import { expandStages, buildActivityResult, parseActivityResult, remoteWorkoutId, stepsFromGarminWorkout, object, type ActivityResult } from "../shared/activity-results";
+import { expandStages, estimateWorkoutVolume, buildActivityResult, parseActivityResult, remoteWorkoutId, stepsFromGarminWorkout, object, type ActivityResult } from "../shared/activity-results";
 import { calculateFiveMinuteTest } from "../shared/five-minute-test";
 import {
   MIN_PASSWORD_LENGTH,
@@ -3738,8 +3738,8 @@ async function treinoResolvido(
   const faixas=new Map(effective.zones.map(zone=>[zone.z.toUpperCase(),zone]));
   const missingZones=new Set<string>();
   const alvo=(zona?:unknown)=>{
-    if(!zona||String(zona).toLowerCase()==="livre")return null;
-    const name=String(zona).toUpperCase();
+    const name=String(zona??"").trim().toUpperCase();
+    if(!name||name==="LIVRE")return null;
     const range=faixas.get(name);
     if(range)return {zone:name,label:range.label,paceSlowSeconds:range.slow,paceFastSeconds:range.fast,source:range.source};
     const tempo=effective.tempoRuns.find(item=>`TEMPO RUN ${String(item.label).toUpperCase()}`===name);
@@ -3783,13 +3783,14 @@ async function treinoResolvido(
     });
   }
 
+  const { estimatedSeconds, estimatedMeters } = estimateWorkoutVolume(expandStages(etapas));
   return {
     missingZones:[...missingZones],
     treino: {
       title: String(sessao.title ?? sessao.type ?? "Treino do dia"),
       description: String(sessao.description ?? ""),
-      estimatedSeconds: Number.isFinite(Number(sessao.durationMinutes)) ? Math.round(Number(sessao.durationMinutes) * 60) : null,
-      estimatedMeters: Number.isFinite(Number(sessao.estimatedKm)) ? Math.round(Number(sessao.estimatedKm) * 1000) : null,
+      estimatedSeconds: estimatedSeconds === null ? null : Math.round(estimatedSeconds),
+      estimatedMeters: estimatedMeters === null ? null : Math.round(estimatedMeters),
       maxHeartRate: Number(effective.fcMax) || null,
       steps: etapas,
     },

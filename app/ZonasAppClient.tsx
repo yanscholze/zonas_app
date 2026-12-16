@@ -1,7 +1,7 @@
 "use client";
 import { scheduledDays, relocateWorkout } from "../shared/schedule-days";
 import { calculateWorkoutAccuracy } from "../shared/workout-accuracy";
-import { expandStages } from "../shared/activity-results";
+import { expandStages, estimateWorkoutVolume } from "../shared/activity-results";
 import TrainingZoneDefaults from "./TrainingZoneDefaults";
 import CurrentTrainingZones from "./CurrentTrainingZones";
 import AthletePaceZoneEditor from "./AthletePaceZoneEditor";
@@ -258,7 +258,7 @@ export default function ZonasAppClient({ session, onLeaveDev, visitando }: { ses
 
   if(sessionLocked)return <div className="session-lock" role="dialog" aria-modal="true" aria-labelledby="session-lock-title"><section><span>Z</span><small>SESSÃO PROTEGIDA</small><h1 id="session-lock-title">Tela bloqueada por inatividade</h1><p>O ZonasApp ficou 30 minutos sem uso. Confirme seu acesso para voltar a visualizar alunos e treinos.</p><button onClick={confirmAccess} disabled={unlocking}>{unlocking?"Confirmando...":"Confirmar acesso"}</button></section></div>;
 
-  if (student) return <><aside className="coach-student-preview"><div><small>PRÉVIA DO PROFESSOR</small><b>Visualizando como aluno</b></div><label>Aluno<select value={previewAthleteName} onChange={event=>setPreviewAthleteName(event.target.value)}>{athleteRecords.map(athlete=><option key={athlete.name}>{athlete.name}</option>)}</select></label><div className="coach-preview-actions"><button onClick={()=>setStudent(false)}>Voltar ao professor</button><button className="coach-preview-signout" onClick={()=>void signOut()}>Sair da conta</button></div></aside><StudentView onBack={() => setStudent(false)} athleteName={previewAthleteName||athleteRecords[0]?.name||"Aluno"} /></>;
+  if (student) return <><aside className="coach-student-preview"><div><small>PRÉVIA DO PROFESSOR</small><b>Visualizando como aluno</b></div><label>Aluno<select value={previewAthleteName} onChange={event=>setPreviewAthleteName(event.target.value)}>{athleteRecords.map(athlete=><option key={athlete.name}>{athlete.name}</option>)}</select></label><div className="coach-preview-actions"><button onClick={()=>setStudent(false)}>Voltar ao professor</button><button className="coach-preview-signout" onClick={()=>void signOut()}>Sair da conta</button></div></aside><StudentView key={previewAthleteName||athleteRecords[0]?.name||"Aluno"} onBack={() => setStudent(false)} athleteName={previewAthleteName||athleteRecords[0]?.name||"Aluno"} /></>;
 
   return (
     <div className={`shell${visitando ? " com-visita" : ""}`}>
@@ -2323,7 +2323,7 @@ function Calendar() {
         onDrop={evento=>{evento.preventDefault();soltarNoDia(day,evento)}}><header><small>{day}</small><b>{dates[i]}</b></header>{(current.days.includes(day)||Boolean(workout))?workout?.removed?<div className="session removed-session-card"><small>DESCANSO</small><b>Treino removido</b><span>Este dia ficará sem treino após salvar.</span><button onClick={()=>openWorkout(day)}>Adicionar novo treino</button></div>:<div className="session" draggable
         onDragStart={evento=>{setArrastando(day);evento.dataTransfer.effectAllowed="move";try{evento.dataTransfer.setData("text/plain",day)}catch{}}}
         onDragEnd={()=>{setArrastando("");setAlvoDoArrasto("")}}
-        title="Arraste para outro dia para trocar"><small>{workout?.type||fallback?.[0]||"Treino"}</small><b>{workout?.title||workout?.description||fallback?.[1]||"Adicionar treino"}</b><span>{workout?.steps?.length?`${workout.steps.length} etapas estruturadas · pronto para salvar`:"Ritmos individuais do aluno"}</span><div className="session-actions"><button onClick={()=>openWorkout(day)}>Abrir treino completo</button><button onClick={()=>{setMoveFrom(day);setMoveTo(labels.find(item=>item!==day)||"")}}>Mover</button><button className="delete" onClick={()=>setDeleteDay(day)}>Excluir</button></div></div>:<button className="outline" onClick={()=>openWorkout(day)}>Adicionar treino</button>}</article>})}</div>{saveState!=="idle"&&<div className={`week-save-state ${saveState}`}>{saveState==="saving"?"Salvando programação...":saveState==="saved"?"Programação salva com segurança ✓":"Não foi possível salvar. Tente novamente."}</div>}{publishMessage&&<div className={`week-publish-state ${publishState}`} role="status">{publishState==="publishing"?"Enviando semana…":publishMessage}</div>}{moveFrom&&<div className="week-action-confirm"><div><b>Mover treino de {moveFrom}</b><span>Se o destino já tiver treino, os dois trocarão de dia.</span></div><label>Novo dia<select value={moveTo} onChange={e=>setMoveTo(e.target.value)}>{labels.filter(day=>day!==moveFrom).map(day=><option key={day}>{day}</option>)}</select></label><button className="outline" onClick={()=>{setMoveFrom(null);setMoveTo("")}}>Cancelar</button><button className="gold" onClick={confirmMove}>Confirmar troca</button></div>}{deleteDay&&<div className="week-action-confirm delete-confirm"><div><b>Excluir o treino de {deleteDay}?</b><span>Ele será retirado do rascunho. O aluno só verá a mudança depois de salvar e liberar.</span></div><button className="outline" onClick={()=>setDeleteDay(null)}>Cancelar</button><button className="danger-confirm" onClick={confirmDelete}>Confirmar exclusão</button></div>}{advanceConfirm&&<div className="advance-confirm" role="alert"><div><b>Avançar {selected.split(" ")[0]} para a semana {nextPlanningWeek}?</b><span>Os treinos próprios da semana seguinte serão carregados como rascunho. Revise e libere somente quando estiver correto.</span></div><button className="outline" onClick={()=>{setAdvanceConfirm(false);setAdvanceState("idle")}}>Cancelar</button></div>}{advanceState==="error"&&<div className="advance-error">Não foi possível avançar a semana. Tente novamente.</div>}{confirmLock&&<div className="sensitive-confirm" role="alert"><div><b>Trancar a semana de {selected}?</b><span>Os treinos deixarão de aparecer imediatamente na área do aluno.</span></div><button className="outline" onClick={()=>setConfirmLock(false)}>Cancelar</button></div>}<div className="planner-footer"><div><b>{plural(readyWorkoutCount,"treino programado","treinos programados")}</b><span>{`${plural(weekDays.length,"dia programado","dias programados")} · ${current.plan}`}</span></div><div className="week-actions">{released&&currentPlanningWeek<currentPlanningTotal&&<button className={advanceConfirm?"advance-ready":"outline"} disabled={advanceState==="saving"} onClick={approveWeekAdvance}>{advanceState==="saving"?"Avançando...":advanceConfirm?"Confirmar avanço autorizado":`Avançar para semana ${nextPlanningWeek}`}</button>}<button className="outline" disabled={saveState==="saving"||publishState==="publishing"} onClick={()=>saveWeek("Rascunho")}>Salvar semana</button><button className={confirmLock?"danger-confirm":released?"outline":"gold"} disabled={saveState==="saving"||publishState==="publishing"} onClick={changeWeekVisibility}>{confirmLock?"Confirmar: trancar semana":released?(publishState==="error"?"Tentar envio novamente":"Trancar semana"):"Lançar semana →"}</button></div></div></div><aside className="programming-status"><header><span className="overline">CONTROLE RÁPIDO</span><h3>Alunos desta semana</h3><p>Veja quem ainda precisa receber treino.</p></header>{plannerAthletes.map(a=><button key={a.name} className={selected===a.name?"selected":""} onClick={()=>{setSelected(a.name);setReleased(a.status==="Liberada");setCopied(false);setConfirmLock(false)}}><span><b>{a.name}</b><small>{a.plan} · {a.week}</small></span><em className={a.status==="Sem treino"?"missing":a.status==="Revisar"?"review":a.status==="Liberada"?"released":"ready"}>{a.status}</em></button>)}<div className="programming-summary"><span><b>{statusCounts.missing}</b> sem treino</span><span><b>{statusCounts.review}</b> para revisar</span><span><b>{statusCounts.released}</b> {statusCounts.released === 1 ? "liberada" : "liberadas"}</span></div><button className="copy-athlete" onClick={openCopyOther}>Copiar treino de outro aluno</button></aside></section>{copyOtherOpen&&<div className="overlay" onMouseDown={e=>e.target===e.currentTarget&&setCopyOtherOpen(false)}><aside className="drawer copy-workout-drawer"><header><div><span className="overline">COPIAR ENTRE ALUNOS</span><h2>Escolha a origem dos treinos</h2><p>Destino: {selected} · semana de {weekTitle}</p></div><button onClick={()=>setCopyOtherOpen(false)}>×</button></header><label>Aluno de origem<select value={copyOtherAthlete} onChange={e=>{setCopyOtherAthlete(e.target.value);setCopyOtherState("idle")}}>{plannerAthletes.filter(athlete=>athlete.name!==selected).map(athlete=><option key={athlete.name}>{athlete.name}</option>)}</select></label><label>Semana de origem<input type="date" value={copyOtherWeek} onChange={e=>e.target.value&&setCopyOtherWeek(mondayOf(e.target.value))}/></label><section><small>DIAS QUE SERÃO COPIADOS</small><div className="copy-day-picker">{current.days.map(day=><button key={day} className={copyOtherDays.includes(day)?"selected":""} onClick={()=>toggleCopyDay(day)}>{day}</button>)}</div><p>Somente os dias marcados serão substituídos. Os demais treinos de {selected.split(" ")[0]} permanecerão como estão.</p></section>{copyOtherState==="empty"&&<div className="copy-other-message">Nenhum treino foi encontrado nos dias escolhidos dessa semana.</div>}{copyOtherState==="error"&&<div className="copy-other-message error">Não foi possível buscar os treinos. Tente novamente.</div>}{copyOtherState==="copied"&&<div className="copy-other-message success">Treinos copiados para o rascunho ✓</div>}<footer><button className="outline" onClick={()=>setCopyOtherOpen(false)}>Cancelar</button><button className="gold" disabled={!copyOtherDays.length||copyOtherState==="loading"} onClick={copyFromOtherAthlete}>{copyOtherState==="loading"?"Buscando treinos...":"Copiar dias escolhidos →"}</button></footer></aside></div>}{drawerDay&&<WorkoutDrawer close={()=>setDrawerDay(null)} athleteName={selected} day={drawerDay} initial={sessions[drawerDay]} weekLabel={weekTitle} onSave={attachWorkout}/>}</>
+        title="Arraste para outro dia para trocar"><small>{workout?.type||fallback?.[0]||"Treino"}</small><b>{workout?.title||workout?.description||fallback?.[1]||"Adicionar treino"}</b><span>{workout?.steps?.length?`${workout.steps.length} etapas estruturadas · pronto para salvar`:"Ritmos individuais do aluno"}</span><div className="session-actions"><button onClick={()=>openWorkout(day)}>Abrir treino completo</button><button onClick={()=>{setMoveFrom(day);setMoveTo(labels.find(item=>item!==day)||"")}}>Mover</button><button className="delete" onClick={()=>setDeleteDay(day)}>Excluir</button></div></div>:<button className="outline" onClick={()=>openWorkout(day)}>Adicionar treino</button>}</article>})}</div>{saveState!=="idle"&&<div className={`week-save-state ${saveState}`}>{saveState==="saving"?"Salvando programação...":saveState==="saved"?"Programação salva com segurança ✓":"Não foi possível salvar. Tente novamente."}</div>}{publishMessage&&<div className={`week-publish-state ${publishState}`} role="status">{publishState==="publishing"?"Enviando semana…":publishMessage}</div>}{moveFrom&&<div className="week-action-confirm"><div><b>Mover treino de {moveFrom}</b><span>Se o destino já tiver treino, os dois trocarão de dia.</span></div><label>Novo dia<select value={moveTo} onChange={e=>setMoveTo(e.target.value)}>{labels.filter(day=>day!==moveFrom).map(day=><option key={day}>{day}</option>)}</select></label><button className="outline" onClick={()=>{setMoveFrom(null);setMoveTo("")}}>Cancelar</button><button className="gold" onClick={confirmMove}>Confirmar troca</button></div>}{deleteDay&&<div className="week-action-confirm delete-confirm"><div><b>Excluir o treino de {deleteDay}?</b><span>Ele será retirado do rascunho. O aluno só verá a mudança depois de salvar e liberar.</span></div><button className="outline" onClick={()=>setDeleteDay(null)}>Cancelar</button><button className="danger-confirm" onClick={confirmDelete}>Confirmar exclusão</button></div>}{advanceConfirm&&<div className="advance-confirm" role="alert"><div><b>Avançar {selected.split(" ")[0]} para a semana {nextPlanningWeek}?</b><span>Os treinos próprios da semana seguinte serão carregados como rascunho. Revise e libere somente quando estiver correto.</span></div><button className="outline" onClick={()=>{setAdvanceConfirm(false);setAdvanceState("idle")}}>Cancelar</button></div>}{advanceState==="error"&&<div className="advance-error">Não foi possível avançar a semana. Tente novamente.</div>}{confirmLock&&<div className="sensitive-confirm" role="alert"><div><b>Trancar a semana de {selected}?</b><span>Os treinos deixarão de aparecer imediatamente na área do aluno.</span></div><button className="outline" onClick={()=>setConfirmLock(false)}>Cancelar</button></div>}<div className="planner-footer"><div><b>{plural(readyWorkoutCount,"treino programado","treinos programados")}</b><span>{`${plural(weekDays.length,"dia programado","dias programados")} · ${current.plan}`}</span></div><div className="week-actions">{released&&currentPlanningWeek<currentPlanningTotal&&<button className={advanceConfirm?"advance-ready":"outline"} disabled={advanceState==="saving"} onClick={approveWeekAdvance}>{advanceState==="saving"?"Avançando...":advanceConfirm?"Confirmar avanço autorizado":`Avançar para semana ${nextPlanningWeek}`}</button>}<button className="outline" disabled={saveState==="saving"||publishState==="publishing"} onClick={()=>saveWeek("Rascunho")}>Salvar semana</button><button className={confirmLock?"danger-confirm":released?"outline":"gold"} disabled={saveState==="saving"||publishState==="publishing"} onClick={changeWeekVisibility}>{confirmLock?"Confirmar: trancar semana":released?(publishState==="error"?"Tentar envio novamente":"Trancar semana"):"Lançar semana →"}</button></div></div></div><aside className="programming-status"><header><span className="overline">CONTROLE RÁPIDO</span><h3>Alunos desta semana</h3><p>Veja quem ainda precisa receber treino.</p></header>{plannerAthletes.map(a=><button key={a.name} className={selected===a.name?"selected":""} onClick={()=>{setSelected(a.name);setReleased(a.status==="Liberada");setCopied(false);setConfirmLock(false)}}><span><b>{a.name}</b><small>{a.plan} · {a.week}</small></span><em className={a.status==="Sem treino"?"missing":a.status==="Revisar"?"review":a.status==="Liberada"?"released":"ready"}>{a.status}</em></button>)}<div className="programming-summary"><span><b>{statusCounts.missing}</b> sem treino</span><span><b>{statusCounts.review}</b> para revisar</span><span><b>{statusCounts.released}</b> {statusCounts.released === 1 ? "liberada" : "liberadas"}</span></div><button className="copy-athlete" onClick={openCopyOther}>Copiar treino de outro aluno</button></aside></section>{copyOtherOpen&&<div className="overlay" onMouseDown={e=>e.target===e.currentTarget&&setCopyOtherOpen(false)}><aside className="drawer copy-workout-drawer"><header><div><span className="overline">COPIAR ENTRE ALUNOS</span><h2>Escolha a origem dos treinos</h2><p>Destino: {selected} · semana de {weekTitle}</p></div><button onClick={()=>setCopyOtherOpen(false)}>×</button></header><label>Aluno de origem<select value={copyOtherAthlete} onChange={e=>{setCopyOtherAthlete(e.target.value);setCopyOtherState("idle")}}>{plannerAthletes.filter(athlete=>athlete.name!==selected).map(athlete=><option key={athlete.name}>{athlete.name}</option>)}</select></label><label>Semana de origem<input type="date" value={copyOtherWeek} onChange={e=>e.target.value&&setCopyOtherWeek(mondayOf(e.target.value))}/></label><section><small>DIAS QUE SERÃO COPIADOS</small><div className="copy-day-picker">{current.days.map(day=><button key={day} className={copyOtherDays.includes(day)?"selected":""} onClick={()=>toggleCopyDay(day)}>{day}</button>)}</div><p>Somente os dias marcados serão substituídos. Os demais treinos de {selected.split(" ")[0]} permanecerão como estão.</p></section>{copyOtherState==="empty"&&<div className="copy-other-message">Nenhum treino foi encontrado nos dias escolhidos dessa semana.</div>}{copyOtherState==="error"&&<div className="copy-other-message error">Não foi possível buscar os treinos. Tente novamente.</div>}{copyOtherState==="copied"&&<div className="copy-other-message success">Treinos copiados para o rascunho ✓</div>}<footer><button className="outline" onClick={()=>setCopyOtherOpen(false)}>Cancelar</button><button className="gold" disabled={!copyOtherDays.length||copyOtherState==="loading"} onClick={copyFromOtherAthlete}>{copyOtherState==="loading"?"Buscando treinos...":"Copiar dias escolhidos →"}</button></footer></aside></div>}{drawerDay&&<WorkoutDrawer key={selected} close={()=>setDrawerDay(null)} athleteName={selected} day={drawerDay} initial={sessions[drawerDay]} weekLabel={weekTitle} onSave={attachWorkout}/>}</>
 }
 
 function Races({races,onChange}:{races:any[];onChange:(races:any[])=>void}) {
@@ -2353,7 +2353,29 @@ function WorkoutDrawer({ close, athleteName, day, initial, weekLabel, onSave }: 
   const [selectedQuickModel,setSelectedQuickModel]=useState("");
   const [compactMobile,setCompactMobile]=useState(true);
   const [saveWarning,setSaveWarning]=useState("");
-  useEffect(()=>{setApprovedRefs(null);setApprovedPaceMid(null);setApprovedTempoRefs({});setApprovedTempoPaces({});setSaveWarning("");setZoneStatus("loading");fetch(`/api/performance-tests?athlete=${encodeURIComponent(athleteName)}`).then(response=>response.ok?response.json():Promise.reject()).then(data=>{const approved=data.tests?.find((test:any)=>test.status==="Aprovado"&&parsedList(test.zones).length);const zones=data.trainingZones||parsedList(approved?.zones);if(!zones.length){setZoneStatus("pending");return}const tempos=parsedList(approved?.tempo_runs);setApprovedRefs(Object.fromEntries(zones.map((zone:any)=>[zone.z,`${paceInput(zone.slow)}–${paceInput(zone.fast)}/km · ${zone.source==="default"?"padrão do professor":"faixa individual aprovada"}`])));setApprovedPaceMid(Object.fromEntries(zones.map((zone:any)=>[zone.z,(Number(zone.slow)+Number(zone.fast))/2])));setApprovedTempoRefs(Object.fromEntries(tempos.map((tempo:any)=>[`Tempo Run ${tempo.label}`,`${paceInput(tempo.targetPace)}/km · ritmo individual aprovado`])));setApprovedTempoPaces(Object.fromEntries(tempos.map((tempo:any)=>[`Tempo Run ${tempo.label}`,Number(tempo.targetPace)])));setZoneStatus("approved")}).catch(()=>setZoneStatus("error"))},[athleteName]);
+  useEffect(()=>{
+    let active=true;
+    setApprovedRefs(null);
+    setApprovedPaceMid(null);
+    setApprovedTempoRefs({});
+    setApprovedTempoPaces({});
+    setSaveWarning("");
+    setZoneStatus("loading");
+    fetch(`/api/performance-tests?athlete=${encodeURIComponent(athleteName)}`, {cache:"no-store"})
+      .then(response=>response.ok?response.json():Promise.reject())
+      .then(data=>{
+        if(!active)return;
+        const approved=data.tests?.find((test:any)=>test.status==="Aprovado"&&parsedList(test.zones).length);
+        const zones=data.trainingZones??parsedList(approved?.zones);
+        const tempos=parsedList(approved?.tempo_runs);
+        setApprovedRefs(Object.fromEntries(zones.map((zone:any)=>[zone.z,`${paceInput(zone.slow)}–${paceInput(zone.fast)}/km · ${zone.source==="default"?"padrão do professor":"faixa individual aprovada"}`])));
+        setApprovedPaceMid(Object.fromEntries(zones.map((zone:any)=>[zone.z,(Number(zone.slow)+Number(zone.fast))/2])));
+        setApprovedTempoRefs(Object.fromEntries(tempos.map((tempo:any)=>[`Tempo Run ${tempo.label}`,`${paceInput(tempo.targetPace)}/km · ritmo individual aprovado`])));
+        setApprovedTempoPaces(Object.fromEntries(tempos.map((tempo:any)=>[`Tempo Run ${tempo.label}`,Number(tempo.targetPace)])));
+        setZoneStatus(zones.length?"approved":"pending");
+      }).catch(()=>{if(active)setZoneStatus("error")});
+    return()=>{active=false};
+  },[athleteName]);
   const pendingRefs={Z1:"Zona ainda não aprovada",Z2:"Zona ainda não aprovada",Z3:"Zona ainda não aprovada",Z4:"Zona ainda não aprovada",Z5:"Zona ainda não aprovada"};
   const ref:Record<string,string>={...(approvedRefs||pendingRefs),...approvedTempoRefs};
   const paceReference={...(approvedPaceMid||{}),...approvedTempoPaces};
@@ -2363,12 +2385,13 @@ function WorkoutDrawer({ close, athleteName, day, initial, weekLabel, onSave }: 
   const zoneLabel=(zone:string)=>isFreeZone(zone)?"Livre":zone;
   const zoneDisplay=(zone:string)=>isFreeZone(zone)?"sem zona-alvo":`em ${zone}`;
   const zoneReference=(zone:string)=>isFreeZone(zone)?"Sem zona-alvo definida":ref[zone];
-  const savedPace=(zone:string)=>isFreeZone(zone)?undefined:ref[zone];
+  const savedPace=(zone:string)=>paceReference[zone]?ref[zone]:undefined;
   const amountText=(amount:number,unit:StepUnit)=>unit==="m"?`${amount} m`:unit==="km"?`${amount} km`:unit==="s"?`${amount} s`:`${amount} min`;
-  const minutesFor=(amount:number,unit:StepUnit,intensity:string)=>unit==="min"?amount:unit==="s"?amount/60:unit==="km"?amount*(paceReference[intensity]||300)/60:(amount/1000*(paceReference[intensity]||300))/60;
-  const kmFor=(amount:number,unit:StepUnit,intensity:string)=>unit==="km"?amount:unit==="m"?amount/1000:(unit==="s"?amount:amount*60)/(paceReference[intensity]||300);
-  const total=steps.reduce((sum,step)=>sum+(step.kind==="simple"?minutesFor(step.amount,step.unit,step.zone):step.repetitions*(minutesFor(step.effort,step.effortUnit,step.effortZone)+minutesFor(step.recovery,step.recoveryUnit,step.recoveryZone))),0);
-  const estimatedKm=steps.reduce((sum,step)=>sum+(step.kind==="simple"?kmFor(step.amount,step.unit,step.zone):step.repetitions*(kmFor(step.effort,step.effortUnit,step.effortZone)+kmFor(step.recovery,step.recoveryUnit,step.recoveryZone))),0);
+  const savedSteps=saveEditorSteps(steps,savedPace);
+  const volume=estimateWorkoutVolume(expandStages(savedSteps),zone=>paceReference[zone]);
+  const durationMinutes=volume.estimatedSeconds===null?undefined:Math.round(volume.estimatedSeconds/60);
+  const estimatedKm=volume.estimatedMeters===null?undefined:Number((volume.estimatedMeters/1000).toFixed(1));
+  const durationLabel=durationMinutes===undefined?"—":`${durationMinutes} min`;
   const selectedIntensities=steps.flatMap(step=>step.kind==="simple"?[step.zone]:[step.effortZone,...(step.recovery>0?[step.recoveryZone]:[])]);
   const missingTempoRun=selectedIntensities.find(intensity=>intensity.startsWith("Tempo Run")&&!approvedTempoRefs[intensity]);
   const hasSteps=steps.length>0;
@@ -2402,13 +2425,21 @@ function WorkoutDrawer({ close, athleteName, day, initial, weekLabel, onSave }: 
     setName(repeats.length?"Treino intervalado estruturado":"Treino contínuo estruturado");
     setConversionMessage(`${parsed.blocks.length} etapas reconhecidas. Confira abaixo antes de usar no dia.`);
   };
-  const saveStructured=()=>{if(!hasSteps){setSaveWarning("Adicione pelo menos uma etapa antes de concluir o treino.");return}if(missingTempoRun){setSaveWarning(`Este aluno ainda não tem ${missingTempoRun} aprovado. Aprove o teste antes de usar esse ritmo.`);return}setSaveWarning("");const repetitions=repeatSteps.reduce((sum,step)=>sum+step.repetitions,0);onSave({type:"Treino estruturado",title:name.trim()||"Treino por etapas",description:repetitions?`${repetitions} repetições · ${Math.round(total)} min`:`Treino contínuo · ${Math.round(total)} min`,tempoRun,durationMinutes:Math.round(total),estimatedKm:Number(estimatedKm.toFixed(1)),instructions:instructions.trim(),steps:saveEditorSteps(steps,savedPace)} as StructuredSession)};
+  const saveStructured=()=>{
+    if(!hasSteps){setSaveWarning("Adicione pelo menos uma etapa antes de concluir o treino.");return}
+    if(missingTempoRun){setSaveWarning(`Este aluno ainda não tem ${missingTempoRun} aprovado. Aprove o teste antes de usar esse ritmo.`);return}
+    setSaveWarning("");
+    const repetitions=repeatSteps.reduce((sum,step)=>sum+step.repetitions,0);
+    const structure=repetitions?`${repetitions} repetições`:"Treino contínuo";
+    const description=durationMinutes===undefined?structure:`${structure} · ${durationLabel}`;
+    onSave({type:"Treino estruturado",title:name.trim()||"Treino por etapas",description,tempoRun,durationMinutes,estimatedKm,instructions:instructions.trim(),steps:savedSteps} as StructuredSession);
+  };
   const intensityOptions=<><option value={FREE_ZONE}>Livre</option>{intensities.map(value=><option key={value} value={value}>{value}</option>)}</>;
   return <div className="overlay" onMouseDown={event=>event.target===event.currentTarget&&close()}><aside className={`drawer workout-drawer ${compactMobile?"mobile-compact":"mobile-detailed"}`}>
     <header><div><span className="overline">TREINO DE {athleteName.toUpperCase()} · {day}</span><h2>{initial?.steps?.length?"Editar treino por etapas":"Montar treino por etapas"}</h2><p>Adicione etapas e escolha qualquer posição. O aluno receberá os passos exatamente nesta ordem.</p></div><div className="drawer-header-actions"><button className="mobile-editor-toggle" onClick={()=>setCompactMobile(value=>!value)}>{compactMobile?"Editar detalhes":"Edição rápida"}</button><button onClick={close} aria-label="Fechar">×</button></div></header>
     <div className="workout-target"><b>{athleteName}</b><span>{day} · Semana de {weekLabel}</span></div>
     {athleteName!=="Planilha-base"&&<UpcomingRaceCards key={athleteName} athleteName={athleteName}/>}
-    <section className="mobile-workout-summary"><div><small>TREINO ATUAL</small><b>{name}</b><span>{Math.round(total)} min · {steps.length} etapas</span></div><strong className={`zone-${zoneStatus}`}>{zoneStatus==="approved"?"ZONAS OK ✓":zoneStatus==="pending"?"ZONAS PENDENTES":zoneStatus==="loading"?"CONFERINDO ZONAS":"VERIFICAR ZONAS"}</strong></section>
+    <section className="mobile-workout-summary"><div><small>TREINO ATUAL</small><b>{name}</b><span>{durationLabel} · {steps.length} etapas</span></div><strong className={`zone-${zoneStatus}`}>{zoneStatus==="approved"?"ZONAS OK ✓":zoneStatus==="pending"?"ZONAS PENDENTES":zoneStatus==="loading"?"CONFERINDO ZONAS":"VERIFICAR ZONAS"}</strong></section>
     <section className="written-workout-converter"><span className="overline">TRANSFORMAR TREINO ESCRITO</span><h3>Cole o treino e monte as etapas automaticamente</h3><p>Exemplo: 15 min Z1 + 6 x 1 min Z4 / 1 min Z1 + 10 min Z1</p><textarea value={writtenWorkout} onChange={event=>{setWrittenWorkout(event.target.value);setConversionMessage("")}} placeholder="Cole aqui o treino completo..."/><button onClick={convertWrittenWorkout}>Transformar em etapas ↓</button>{conversionMessage&&<small className={conversionMessage.startsWith("Não")||conversionMessage.startsWith("Digite")?"error":"success"}>{conversionMessage}</small>}</section>
     <section className="quick-workout-models"><span className="overline">MODELOS OPCIONAIS</span><h3>{selectedQuickModel?"Modelo aplicado ao treino abaixo ✓":"Toque somente se quiser substituir o treino abaixo"}</h3><p>{selectedQuickModel?"As etapas foram trocadas. Confira e ajuste antes de atualizar.":"O treino que já estava salvo continua abaixo até você escolher um destes modelos."}</p><div><button className={selectedQuickModel==="leve"?"selected":""} onClick={()=>applyQuickModel("leve")}>Rodagem leve</button><button className={selectedQuickModel==="intervalado"?"selected":""} onClick={()=>applyQuickModel("intervalado")}>6 × 1 min Z4</button><button className={selectedQuickModel==="tempo"?"selected":""} onClick={()=>applyQuickModel("tempo")}>Tempo Run</button><button className={selectedQuickModel==="longao"?"selected":""} onClick={()=>applyQuickModel("longao")}>Longão</button></div></section>
     <section className="workout-completeness"><header><div><span className="overline">CONFERÊNCIA AUTOMÁTICA</span><h3>O aluno receberá o treino completo?</h3></div><b>{hasSteps&&completeParts.every(part=>part.ready)?"COMPLETO ✓":"FALTA UMA ETAPA"}</b></header><div>{completeParts.map((part,index)=><span key={part.id} className={part.ready?"ready":"missing"}><i>{part.ready?"✓":index+1}</i><b>{part.label}</b></span>)}</div>{!hasSteps&&<p>Adicione pelo menos uma etapa. Aquecimento, desaquecimento e repetições são opcionais.</p>}</section>
@@ -2421,7 +2452,7 @@ function WorkoutDrawer({ close, athleteName, day, initial, weekLabel, onSave }: 
     </section>
     <div className={`builder-options zone-status-${zoneStatus}`}><label>Referência opcional de Tempo Run<select value={tempoRun} onChange={event=>setTempoRun(event.target.value)}>{["Nenhum","5 km","10 km","Meia maratona","Maratona"].map(value=><option key={value}>{value}</option>)}</select></label><label>Ritmos usados neste treino<input value={athleteName} readOnly/><small>{zoneStatus==="loading"?"Conferindo as zonas do aluno...":zoneStatus==="approved"?"Faixas disponíveis carregadas: individuais aprovadas ou padrão do professor ✓":zoneStatus==="pending"?"As zonas deste aluno ainda precisam ser liberadas pelo professor.":"Não foi possível consultar as zonas agora."}</small></label>{zoneStatus==="pending"&&<button className="release-zones-shortcut" onClick={()=>{close();window.dispatchEvent(new CustomEvent("zonasapp:open-tests",{detail:athleteName}))}}>Liberar zonas de {athleteName.split(" ")[0]} agora →</button>}</div>
     <div className="student-builder-preview"><span className="overline">COMO {athleteName.split(" ")[0].toUpperCase()} VERÁ</span><h3>Leia e execute uma etapa por vez</h3>{instructions&&<p className="preview-instructions">Orientação: {instructions}</p>}{steps.map((step,index)=><article className={step.kind==="repeat"?"preview-repeat":""} key={step.id}><b>{index+1}</b><span><small>{step.label}{step.kind==="repeat"?` · REPITA ${step.repetitions} VEZES`:""}</small>{step.kind==="simple"?<><strong>{step.activity==="walk"?"Caminhe":"Corra"} {amountText(step.amount,step.unit)} {zoneDisplay(step.zone)}</strong><em>{zoneReference(step.zone)}</em></>:<><strong>{step.effortActivity==="walk"?"Caminhe":"Corra"} {amountText(step.effort,step.effortUnit)} {zoneDisplay(step.effortZone)}</strong><em>{zoneReference(step.effortZone)}</em>{step.recovery>0&&<i>Após cada repetição: {step.recoveryActivity==="walk"?"caminhar":"correr"} {amountText(step.recovery,step.recoveryUnit)} {zoneDisplay(step.recoveryZone)} · {zoneReference(step.recoveryZone)}</i>}</>}</span></article>)}{tempoRun!=="Nenhum"&&<p>Referência adicional: Tempo Run {tempoRun}</p>}</div>
-    <div className="summary"><span>Duração estimada<b>{Math.round(total)} min</b></span><span>Distância estimada<b>{estimatedKm.toFixed(1)} km</b></span><span>Estrutura<b>{repeatSteps.length?`${repeatSteps.reduce((sum,step)=>sum+step.repetitions,0)} repetições`:"Treino contínuo"}</b></span></div>
+    <div className="summary"><span>Duração estimada<b>{durationLabel}</b></span><span>Distância estimada<b>{estimatedKm===undefined?"—":`${estimatedKm.toLocaleString("pt-BR",{minimumFractionDigits:1})} km`}</b></span><span>Estrutura<b>{repeatSteps.length?`${repeatSteps.reduce((sum,step)=>sum+step.repetitions,0)} repetições`:"Treino contínuo"}</b></span></div>
     <footer><button className="outline" onClick={close}>Cancelar</button><button className="gold" disabled={!hasSteps} onClick={saveStructured}>{initial?.steps?.length?`Atualizar treino completo de ${day} →`:`Usar treino completo no dia ${day} →`}</button></footer>
   </aside></div>
 }
@@ -2911,7 +2942,7 @@ export function StudentView({ onBack, athleteName = "Everton Barbosa" }: { onBac
      planejamento. A prévia do professor não inventa mais plano, fase nem
      número de semana: mostra o que o cadastro devolve, ou nada. */
   useEffect(()=>{let active=true;const endpoint=secureStudentMode?"/api/student/profile":`/api/athlete-profile?athlete=${encodeURIComponent(athleteName)}`;fetch(endpoint).then(r=>r.ok?r.json():null).then(data=>{if(!active)return;const profile=data?.profile??null;setIntegrationPreference(profile?.integration??data?.athlete?.integration??"Sem integração");setIntegrationPreferenceLoaded(true);setStudentProfile(secureStudentMode?data:{athlete:{name:athleteName},profile,planning:null})}).catch(()=>{if(active){setStudentProfile(null);setIntegrationPreference("Sem integração");setIntegrationPreferenceLoaded(true)}});return()=>{active=false}},[secureStudentMode,athleteName]);
-  const recarregarTestes=useCallback(()=>{const endpoint=secureStudentMode?"/api/student/performance-tests":`/api/performance-tests?athlete=${encodeURIComponent(athleteName)}`;return fetch(endpoint).then(r=>r.ok?r.json():{tests:[]}).then(setStudentTests).catch(()=>setStudentTests({tests:[]}))},[secureStudentMode,athleteName]);
+  const recarregarTestes=useCallback(()=>{const endpoint=secureStudentMode?"/api/student/performance-tests":`/api/performance-tests?athlete=${encodeURIComponent(athleteName)}`;return fetch(endpoint,{cache:"no-store"}).then(r=>r.ok?r.json():{tests:[]}).then(setStudentTests).catch(()=>setStudentTests({tests:[]}))},[secureStudentMode,athleteName]);
   useEffect(()=>{void recarregarTestes()},[recarregarTestes]);
   /* As execuções deixaram de ser exclusivas da aba Evolução: "Hoje" e "Minha
      semana" precisam delas para dizer o que já foi feito. É a mesma chamada,
@@ -2929,9 +2960,24 @@ export function StudentView({ onBack, athleteName = "Everton Barbosa" }: { onBac
     window.addEventListener("focus",load);
     return()=>{active=false;window.clearInterval(timer);window.removeEventListener("focus",load)};
   },[secureStudentMode,athleteName]);
-  const savedSessions=savedWeek?.status==="Liberada"?JSON.parse(savedWeek.sessions||"{}"):null;
+  const zonasAprovadas=approvedZones(studentTests);
+  const savedSessions=savedWeek?.status==="Liberada"
+    ? Object.fromEntries(Object.entries<StructuredSession>(JSON.parse(savedWeek.sessions||"{}")).map(([day, stored])=>{
+      const session=completeSessionForStudent(stored);
+      if(!session?.steps?.length||session.removed)return [day,session] as const;
+      const volume=estimateWorkoutVolume(expandStages(session.steps),zone=>{
+        const range=zonasAprovadas[zone.toUpperCase()];
+        return range?(range.slow+range.fast)/2:undefined;
+      });
+      return [day,{
+        ...session,
+        durationMinutes:volume.estimatedSeconds===null?undefined:Math.round(volume.estimatedSeconds/60),
+        estimatedKm:volume.estimatedMeters===null?undefined:Number((volume.estimatedMeters/1000).toFixed(1)),
+      }] as const;
+    }))
+    : null;
   const today=brazilCalendar();
-  const todaySession=completeSessionForStudent(savedSessions?.[today.key]);
+  const todaySession=savedSessions?.[today.key];
   const studentWeekLabel=savedWeek?.week_start?weekDateLabel(savedWeek.week_start):"Semana atual";
   const weekDays=["SEG","TER","QUA","QUI","SEX","SÁB","DOM"];
   const showTraining=Boolean(savedWeek?.status==="Liberada"&&todaySession&&!todaySession.removed);
@@ -2951,9 +2997,6 @@ export function StudentView({ onBack, athleteName = "Everton Barbosa" }: { onBac
     :savedWeek?.plan?{plan:savedWeek.plan,phase:savedWeek.phase,label:savedWeek.week_label?`semana ${savedWeek.week_label}`:""}
     :null;
 
-  /* Zonas do teste aprovado, para o cartão do treino dizer o ritmo. */
-  const zonasAprovadas=approvedZones(studentTests);
-
   /* Situação de cada dia da semana liberada.
      O banco pode ter mais de um registro para o mesmo dia (o aluno corrige o
      que informou). Para dizer "o que aconteceu na segunda" vale o registro
@@ -2962,16 +3005,18 @@ export function StudentView({ onBack, athleteName = "Everton Barbosa" }: { onBac
   for(const item of [...executions].sort((a:ExecucaoRegistrada,b:ExecucaoRegistrada)=>Number(a.created_at)-Number(b.created_at))){
     if(savedWeek?.week_start&&item.week_start===savedWeek.week_start)execucaoDoDia.set(item.workout_day,item);
   }
-  const diasComTreino=savedSessions?weekDays.filter(day=>{const item=completeSessionForStudent(savedSessions[day]);return Boolean(item&&!item.removed)}):[];
+  const diasComTreino=weekDays.filter(day=>savedSessions?.[day]&&!savedSessions[day]?.removed);
   const diasConcluidos=diasComTreino.filter(day=>{const item=execucaoDoDia.get(day);return Boolean(item&&item.classification!=="Não realizado")});
-  const minutosPlanejados=diasComTreino.reduce((sum,day)=>sum+(Number(completeSessionForStudent(savedSessions?.[day])?.durationMinutes)||0),0);
-  const kmPlanejados=diasComTreino.reduce((sum,day)=>sum+(Number(completeSessionForStudent(savedSessions?.[day])?.estimatedKm)||0),0);
+  const minutosPlanejados=diasComTreino.every(day=>savedSessions?.[day]?.durationMinutes!==undefined)
+    ? diasComTreino.reduce((sum,day)=>sum+(savedSessions?.[day]?.durationMinutes??0),0) : undefined;
+  const kmPlanejados=diasComTreino.every(day=>savedSessions?.[day]?.estimatedKm!==undefined)
+    ? diasComTreino.reduce((sum,day)=>sum+(savedSessions?.[day]?.estimatedKm??0),0) : undefined;
   const kmRealizados=diasComTreino.reduce((sum,day)=>sum+(Number(execucaoDoDia.get(day)?.actual_km)||0),0);
 
   /* Em dia de descanso o aluno via uma caixa vazia. O próximo treino da semana
      já está liberado e a um toque: é ele que responde "e agora?". */
-  const proximoDia=savedSessions?weekDays.slice(weekDays.indexOf(today.key)+1).find(day=>{const item=completeSessionForStudent(savedSessions[day]);return Boolean(item&&!item.removed)}):undefined;
-  const proximaSessao=proximoDia?completeSessionForStudent(savedSessions[proximoDia]):undefined;
+  const proximoDia=weekDays.slice(weekDays.indexOf(today.key)+1).find(day=>diasComTreino.includes(day));
+  const proximaSessao=proximoDia?savedSessions?.[proximoDia]:undefined;
   const recentWeeks=Array.from(new Set(executions.map((item:any)=>String(item.week_start||"")))).filter(Boolean).sort().reverse().slice(0,4).map(week=>{const items=executions.filter((item:any)=>item.week_start===week);return{week,done:items.length,accuracy:items.length?Math.round(items.reduce((sum:number,item:any)=>sum+(Number(item.correct_percentage)||0),0)/items.length):0}});
   const tenKmRecord=raceData.records?.find((record:any)=>record.distance==="10 km");
   const garminCard=providers.find(provider=>provider.id==="garmin")||PROVIDER_PREVIEW.find(provider=>provider.id==="garmin");
@@ -3059,15 +3104,15 @@ export function StudentView({ onBack, athleteName = "Everton Barbosa" }: { onBac
     }catch{setIntegrationState("error")}
   };
   const weekStatus = savedWeek!==undefined&&<section className={`student-week-status ${savedWeek?.status==="Liberada"?"released":"waiting"}`}><div><span className="overline">{studentWeekLabel.toUpperCase()}</span><h2>{savedWeek?.status==="Liberada"?"Semana liberada pelo treinador":"A próxima semana ainda não foi liberada"}</h2><p>{savedWeek?.status==="Liberada"?`${savedWeek.plan} · ${savedWeek.phase} · ${savedWeek.week_label}`:"Os treinos aparecerão assim que o treinador terminar a revisão."}</p></div><b>{savedWeek?.status==="Liberada"?"LIBERADA ✓":"AGUARDANDO"}</b></section>;
-  const openedWeekSession=completeSessionForStudent(savedSessions?.[openedWeekDay]);
+  const openedWeekSession=savedSessions?.[openedWeekDay];
   /* Antes o aluno não sabia quantos treinos da semana já tinha feito: os
      registros existiam, mas nenhuma tela os somava. */
   const weekProgress = savedWeek?.status==="Liberada"&&diasComTreino.length>0&&<section className="student-week-progress">
     <header><span className="overline">SUA SEMANA</span><b>{diasConcluidos.length} de {plural(diasComTreino.length,"treino")}</b></header>
     <div className="student-progress-bar"><span style={{width:`${Math.round(diasConcluidos.length/diasComTreino.length*100)}%`}}/></div>
     <div className="student-week-numbers">
-      <span><small>DISTÂNCIA</small><b>{kmRealizados.toLocaleString("pt-BR",{maximumFractionDigits:1})}<em> de {kmPlanejados.toLocaleString("pt-BR",{maximumFractionDigits:1})} km</em></b></span>
-      <span><small>TEMPO PLANEJADO</small><b>{minutosPlanejados}<em> min</em></b></span>
+      <span><small>DISTÂNCIA</small><b>{kmRealizados.toLocaleString("pt-BR",{maximumFractionDigits:1})}<em>{kmPlanejados===undefined?" km":` de ${kmPlanejados.toLocaleString("pt-BR",{maximumFractionDigits:1})} km`}</em></b></span>
+      <span><small>TEMPO PLANEJADO</small><b>{minutosPlanejados===undefined?"—":<>{minutosPlanejados}<em> min</em></>}</b></span>
       <span><small>AINDA A FAZER</small><b>{diasComTreino.length-diasConcluidos.length}<em> {diasComTreino.length-diasConcluidos.length===1?"treino":"treinos"}</em></b></span>
     </div>
   </section>;
@@ -3087,7 +3132,7 @@ export function StudentView({ onBack, athleteName = "Everton Barbosa" }: { onBac
      cortava o "Ver treino completo" na borda do cartão. Agora é a sequência
      dos sete dias, com o dia de hoje marcado e a situação de cada treino. */
   const weekGrid = savedSessions&&<section className="student-week-list">{weekDays.map(day=>{
-    const session=completeSessionForStudent(savedSessions[day]);
+    const session=savedSessions[day];
     const execucao=execucaoDoDia.get(day);
     const naoRealizado=execucao?.classification==="Não realizado";
     const feito=Boolean(execucao)&&!naoRealizado;
