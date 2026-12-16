@@ -1630,7 +1630,8 @@ async function studentPerformanceTestsApi(request: Request, env: Env, athleteNam
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
   await ensureTables(env, schema.performanceTests);
   const tests = await env.DB.prepare("SELECT id,test_type,test_date,distance_km,result_distance_meters,total_seconds,vam,vo2,fc_max,pace_seconds,zones,tempo_runs,status,effort,athlete_note,source_format,source_km,execution_type,effort_classification,completion_status,elapsed_seconds,mean_speed_kmh,mean_pace_seconds,estimated_vam_kmh,coach_note FROM performance_tests WHERE athlete_name = ? ORDER BY test_date DESC,created_at DESC").bind(athleteName).all();
-  return Response.json({ trainingZones:(await trainingZonesFor(env,athleteName)).zones, tests: tests.results });
+  const {zones:trainingZones,tempoRuns}=await trainingZonesFor(env,athleteName);
+  return Response.json({ trainingZones, tempoRuns, tests: tests.results });
 }
 
 async function studentIntegrationPreferenceApi(request: Request, env: Env, athleteName: string): Promise<Response> {
@@ -1906,7 +1907,13 @@ async function trainingZonesFor(env:Env, athlete:string){
      env.DB.prepare("SELECT zones,origin,updated_at FROM athlete_pace_zones WHERE athlete_name=?").bind(athlete).first<{zones?:string;origin?:string;updated_at?:number}>()
   ]);
   const zones=effectivePaceZones(manual?.zones||test?.zones,defaults?.zones);
-  return {zones,origin:manual?.origin||"approved-test",updatedAt:manual?.updated_at??null,tempoRuns:(()=>{try{return JSON.parse(test?.tempo_runs||"[]") as Array<Record<string,unknown>>}catch{return[]}})(),fcMax:test?.fc_max??null};
+  const tempoRuns=(()=>{
+    try{
+      const saved=JSON.parse(test?.tempo_runs||"[]");
+      return Array.isArray(saved)?saved as Array<Record<string,unknown>>:[];
+    }catch{return[]}
+  })();
+  return {zones,tempoRuns,origin:manual?.origin||"approved-test",updatedAt:manual?.updated_at??null,fcMax:test?.fc_max??null};
 }
 
 async function athletePaceZonesApi(request:Request,env:Env):Promise<Response>{
@@ -1960,7 +1967,8 @@ async function performanceTestsApi(request: Request, env: Env): Promise<Response
     }
     const denied=await foraDaCarteira(env,request,athleteName);if(denied)return denied;
     const result = await env.DB.prepare(`SELECT * FROM performance_tests WHERE athlete_name = ? AND ${carteira.clausula} ORDER BY test_date DESC, created_at DESC LIMIT 20`).bind(athleteName, ...carteira.valores).all();
-    return Response.json({ trainingZones:(await trainingZonesFor(env,athleteName)).zones, tests:result.results });
+    const {zones:trainingZones,tempoRuns}=await trainingZonesFor(env,athleteName);
+    return Response.json({ trainingZones, tempoRuns, tests:result.results });
   }
   if (request.method === "POST") {
     const input = await request.json() as Record<string,unknown>;

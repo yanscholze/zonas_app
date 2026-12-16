@@ -12,10 +12,96 @@ export type RepeatEditorStep = {
   recovery: number; recoveryUnit: "s" | "min"; recoveryZone: string; recoveryActivity: Activity;
 };
 export type EditorStep = SimpleEditorStep | RepeatEditorStep;
+type ParsedWorkoutBlock =
+  | Pick<SimpleEditorStep, "kind" | "amount" | "unit" | "zone" | "label">
+  | (Pick<RepeatEditorStep, "kind" | "repetitions" | "effort" | "effortUnit" | "effortZone" | "recovery" | "recoveryUnit" | "recoveryZone"> & { label?: string });
 type SavedStep = Record<string, unknown>;
-const zoneForEditor = (value: unknown, fallback: string) =>
-  value === null || String(value).toLowerCase() === "livre" ? FREE_ZONE : String(value || fallback);
+
+const namedZones = new Map([
+  ["livre", "Livre"],
+  ["temporun5km", "Tempo Run 5 km"],
+  ["temporun10km", "Tempo Run 10 km"],
+  ["temporunmeiamaratona", "Tempo Run Meia maratona"],
+  ["temporunmaratona", "Tempo Run Maratona"],
+]);
+
+function canonicalZone(value: string): string {
+  const key = value.replace(/\s+/g, "").toLowerCase();
+  if (/^z[1-5]$/.test(key)) return key.toUpperCase();
+  return namedZones.get(key) ?? value.trim();
+}
+
+const zoneForEditor = (value: unknown, fallback: string) => {
+  const zone = canonicalZone(String(value || fallback));
+  return value === null || zone === "Livre" ? FREE_ZONE : zone;
+};
 const activity = (value: unknown): Activity => value === "walk" ? "walk" : "run";
+
+function writtenUnit(value: string): StepUnit {
+  const unit = value.toLowerCase();
+  if (unit === "km") return "km";
+  if (unit.startsWith("min")) return "min";
+  return unit.startsWith("m") ? "m" : "s";
+}
+
+export function parseWrittenWorkout(value: string): { blocks: ParsedWorkoutBlock[]; error?: string } {
+  const text = value.replace(/×/g, "x").replace(/(\d),(?=\d)/g, "$1.").replace(/\s+/g, " ").trim();
+  if (!text) return { blocks: [], error: "Digite ou cole o treino antes de transformar." };
+
+  const quantity = "(\\d+(?:\\.\\d+)?)";
+  const timeUnit = "min(?:utos?)?|s(?:eg(?:undos?)?)?";
+  const measure = `(${timeUnit}|km|m(?:etros?)?)`;
+  const zone = "(Livre|Tempo\\s+Run\\s+(?:5\\s*km|10\\s*km|Meia\\s+maratona|Maratona)|Z\\s*[1-5])\\b";
+  const effort = `${quantity}\\s*${measure}\\s*(?:em\\s*)?${zone}`;
+  const recovery = `${quantity}\\s*(${timeUnit})\\s*(?:em\\s*)?${zone}`;
+  const repeats = new RegExp(`(?:(Fartlek)\\b\\s*:?\\s*)?(?<![\\d.])(\\d+)\\s*x\\s*(\\()?\\s*${effort}\\s*(?:\\+|/|com\\b)\\s*${recovery}(\\s*\\))?`, "gi");
+  const singles = new RegExp(`(?:(aquecimento|desaquecimento|corrida|depois)\\b\\s*:?\\s*)?${effort}`, "gi");
+  const repeatError = "Não reconheci a série. Use um formato como 6 × (1 min Z4 + 2 min Z2).";
+  const found: Array<{ index: number; block: ParsedWorkoutBlock }> = [];
+  const spans: Array<{ start: number; end: number }> = [];
+
+  for (const match of text.matchAll(repeats)) {
+    const [, label, count, open, effortAmount, effortMeasure, effortZone, recoveryAmount, recoveryMeasure, recoveryZone, close] = match;
+    const index = match.index ?? 0;
+    const wrapped = !open && close && text.slice(0, index).trimEnd().endsWith("(");
+    if ((!wrapped && Boolean(open) !== Boolean(close)) || Number(count) < 1 || Number(effortAmount) <= 0) {
+      return { blocks: [], error: repeatError };
+    }
+    const effortUnit = writtenUnit(effortMeasure);
+    spans.push({ start: index, end: index + match[0].length });
+    found.push({ index, block: {
+      kind: "repeat", ...(label ? { label: "Fartlek" } : {}), repetitions: Number(count),
+      effort: Number(effortAmount) * (effortUnit === "km" ? 1000 : 1),
+      effortUnit: effortUnit === "km" ? "m" : effortUnit,
+      effortZone: canonicalZone(effortZone),
+      recovery: Number(recoveryAmount),
+      recoveryUnit: recoveryMeasure.toLowerCase().startsWith("min") ? "min" : "s",
+      recoveryZone: canonicalZone(recoveryZone),
+    } });
+  }
+
+  const insideRepeat = (index: number) => spans.some(({ start, end }) => index >= start && index < end);
+  // A série não reconhecida não deve virar apenas um tiro e uma recuperação avulsos.
+  for (const match of text.matchAll(/\b\d+(?:\.\d+)?\s*x(?![a-z])/gi)) {
+    if (!insideRepeat(match.index ?? 0)) return { blocks: [], error: repeatError };
+  }
+
+  for (const match of text.matchAll(singles)) {
+    const index = match.index ?? 0;
+    if (insideRepeat(index)) continue;
+    const [, prefix, amount, unit, intensity] = match;
+    const label = prefix?.toLowerCase();
+    found.push({ index, block: {
+      kind: "simple", amount: Number(amount), unit: writtenUnit(unit), zone: canonicalZone(intensity),
+      label: label === "desaquecimento" ? "Desaquecimento" : label === "aquecimento" ? "Aquecimento" : "Parte principal",
+    } });
+  }
+
+  const blocks = found.sort((a, b) => a.index - b.index).map(item => item.block);
+  return blocks.length ? { blocks } : {
+    blocks: [], error: "Não reconheci as etapas. Use exemplos como: 30 min Z2, 5 km Z2 ou 20 min Tempo Run 5 km.",
+  };
+}
 
 export function readEditorSteps(steps: SavedStep[]): EditorStep[] {
   return steps.map((step, index): EditorStep => {

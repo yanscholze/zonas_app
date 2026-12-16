@@ -10,7 +10,7 @@ import WorkoutChat from "./WorkoutChat";
 import UpcomingRaceCards from "./UpcomingRaceCards";
 import StudentRaceList from "./StudentRaceList";
 import {nextUpcomingRace,daysUntilRace} from "../shared/races";
-import { FREE_ZONE, readEditorSteps, saveEditorSteps, moveEditorStep, type EditorStep, type SimpleEditorStep, type RepeatEditorStep, type Activity, type StepUnit } from "../shared/workout-editor";
+import { FREE_ZONE, readEditorSteps, saveEditorSteps, moveEditorStep, parseWrittenWorkout, type EditorStep, type SimpleEditorStep, type RepeatEditorStep, type Activity, type StepUnit } from "../shared/workout-editor";
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, useRef, type FormEvent } from "react";
 import { signOut, type Session } from "./AuthGate";
@@ -26,21 +26,6 @@ import { calculateFiveMinuteTest, FIVE_MINUTE_TEST_EXPLANATION, type FiveMinuteE
 
 type Athlete = { hasIndividualZones?:boolean; name: string; initials: string; distance: string; plan?: string; phase: string; week: string; next: string; flag?: string; archivedAt?: number | null; archivedReason?: string | null };
 import type { TrainingPlan, StructuredSession } from "@/db/planilhas-de-fabrica";
-type ParsedWorkoutBlock = { kind:"simple"; amount:number; unit:"s"|"min"|"m"; zone:string; label:string } | { kind:"repeat"; repetitions:number; effort:number; effortUnit:"s"|"min"|"m"; effortZone:string; recovery:number; recoveryUnit:"s"|"min"; recoveryZone:string };
-function parseWrittenWorkout(value:string):{blocks:ParsedWorkoutBlock[];error?:string}{
-  const clean=value.replace(/\u00d7/g,"x").replace(/,/g,".").replace(/\s+/g," ").trim();
-  if(!clean)return{blocks:[],error:"Digite ou cole o treino antes de transformar."};
-  const zonePattern="(Livre|Tempo Run (?:5 km|10 km|Meia maratona|Maratona)|Z[1-5])";
-  const repeatPattern=new RegExp(`(\\d+)\\s*x\\s*(\\d+(?:\\.\\d+)?)\\s*(s|min|m)\\s*(?:em\\s*)?${zonePattern}\\s*(?:\\+|\\/|com)\\s*(\\d+(?:\\.\\d+)?)\\s*(s|min)\\s*(?:em\\s*)?${zonePattern}`,"ig");
-  const simplePattern=new RegExp(`(?:aquecimento\\s*:?\\s*|desaquecimento\\s*:?\\s*|corrida\\s*:?\\s*|depois\\s*:?\\s*)?(\\d+(?:\\.\\d+)?)\\s*(s|min|m)\\s*(?:em\\s*)?${zonePattern}`,"ig");
-  const found:Array<{index:number;length:number;block:ParsedWorkoutBlock}>=[];
-  for(const match of clean.matchAll(repeatPattern))found.push({index:match.index||0,length:match[0].length,block:{kind:"repeat",repetitions:Number(match[1]),effort:Number(match[2]),effortUnit:match[3].toLowerCase() as "s"|"min"|"m",effortZone:match[4],recovery:Number(match[5]),recoveryUnit:match[6].toLowerCase() as "s"|"min",recoveryZone:match[7]}});
-  const insideRepeat=(index:number)=>found.some(item=>index>=item.index&&index<item.index+item.length);
-  for(const match of clean.matchAll(simplePattern)){if(insideRepeat(match.index||0))continue;const text=match[0].toLowerCase();const label=text.startsWith("desaquecimento")?"Desaquecimento":text.startsWith("aquecimento")?"Aquecimento":"Parte principal";found.push({index:match.index||0,length:match[0].length,block:{kind:"simple",amount:Number(match[1]),unit:match[2].toLowerCase() as "s"|"min"|"m",zone:match[3],label}})}
-  const blocks=found.sort((a,b)=>a.index-b.index).map(item=>item.block);
-  if(!blocks.length)return{blocks:[],error:"Não reconheci as etapas. Use exemplos como: 15 min Z1 + 6 x 1 min Z4 / 1 min Z1 + 10 min Z1."};
-  return{blocks};
-}
 /* As dez planilhas de fábrica moraram aqui até a equipe existir. Agora são
    dados do treinador principal, e o worker precisa lê-las para semear — por
    isso vivem num módulo que os dois lados importam. */
@@ -189,6 +174,8 @@ export default function ZonasAppClient({ session, onLeaveDev, visitando }: { ses
   const [athleteCounts, setAthleteCounts] = useState({ active: 0, archived: 0 });
   const [painReports,setPainReports]=useState<any[]>([]);
   const [pendingRaces,setPendingRaces]=useState<any[]>([]);
+  const [raceLoadState,setRaceLoadState]=useState<"loading"|"ready"|"error">("loading");
+  const [raceReload,setRaceReload]=useState(0);
   const [pendingTests,setPendingTests]=useState<any[]>([]);
   const [pendingAccess,setPendingAccess]=useState<any[]>([]);
   const [sessionLocked,setSessionLocked]=useState(false);
@@ -226,7 +213,17 @@ export default function ZonasAppClient({ session, onLeaveDev, visitando }: { ses
     .then(data=>setPainReports((data.reports||[]).filter((item:any)=>item.status!=="Resolvido")))
     .catch(()=>undefined);
   useEffect(()=>{refreshPainReports();const atualiza=()=>refreshPainReports();window.addEventListener("zonasapp:pain-refresh",atualiza);return()=>window.removeEventListener("zonasapp:pain-refresh",atualiza)},[student]);
-  useEffect(()=>{fetch("/api/races-records").then(r=>r.ok?r.json():{races:[]}).then(data=>setPendingRaces(data.races||[])).catch(()=>undefined)},[student]);
+  const viewingRaces=active==="Provas";
+  useEffect(()=>{
+    if(student)return;
+    let current=true;
+    setRaceLoadState("loading");
+    fetch("/api/races-records",{cache:"no-store"})
+      .then(response=>{if(!response.ok)throw new Error("race_list_failed");return response.json()})
+      .then(data=>{if(current){setPendingRaces(data.races||[]);setRaceLoadState("ready")}})
+      .catch(()=>{if(current)setRaceLoadState("error")});
+    return()=>{current=false};
+  },[student,viewingRaces,raceReload]);
   useEffect(()=>{const refresh=()=>fetch("/api/performance-tests").then(r=>r.ok?r.json():{tests:[]}).then(data=>setPendingTests(data.tests||[])).catch(()=>undefined);refresh();window.addEventListener("zonasapp:test-saved",refresh);return()=>window.removeEventListener("zonasapp:test-saved",refresh)},[student]);
   useEffect(()=>{fetch("/api/access-requests").then(r=>r.ok?r.json():{requests:[]}).then(data=>setPendingAccess((data.requests||[]).filter((item:any)=>item.status==="Pendente"))).catch(()=>undefined)},[student]);
   useEffect(()=>{if(!athleteRecords.length)return;setPreviewAthleteName(current=>athleteRecords.some(athlete=>athlete.name===current)?current:athleteRecords[0].name)},[athleteRecords]);
@@ -305,7 +302,7 @@ export default function ZonasAppClient({ session, onLeaveDev, visitando }: { ses
         {active === "Testes e zonas" && <TestCalculator athletes={athleteRecords} testType={testType} setTestType={setTestType} testDistance={testDistance} setTestDistance={setTestDistance} minutes={minutes} setMinutes={setMinutes} seconds={seconds} setSeconds={setSeconds} age={age} setAge={setAge} calc={calc} />}
         {active === "Calendário" && <Calendar />}
         {active === "Planilhas" && <PlanLibrary open={setSelectedTemplate} />}
-        {active === "Provas" && <Races races={pendingRaces} onChange={setPendingRaces} />}
+        {active === "Provas" && <Races races={pendingRaces} onChange={setPendingRaces} loadState={raceLoadState} onRetry={()=>setRaceReload(value=>value+1)} />}
         {active === "Financeiro" && <><FinancialQuickSetup/><FinancialCenter /></>}
         {active === "Integrações" && <CoachIntegrations />}
         {active === "Contas" && <AccountsCenter athletes={athleteRecords} />}
@@ -2238,19 +2235,17 @@ function Calendar() {
         avise("erro",`Não foi possível ler a semana ${calendarPlanWeek}`,base.falha);
         return;
       }
-      if(!outsidePlan&&!Object.keys(baseSessions).length){
-        avise("atencao",`A semana ${calendarPlanWeek} está vazia`,`A planilha ${current.plan} não tem treinos montados na semana ${calendarPlanWeek}. Complete-a em “Planilhas” antes de liberar.`);
-        return;
-      }
+      const hasBase=Object.keys(baseSessions).length>0;
       const comparison=weekDays.map(day=>{
         const planned=baseSessions[day];
         const currentSession=sessions[day];
         if(!currentSession||currentSession.removed)return{day,status:"AUSENTE"};
-        return{day,status:outsidePlan?"FORA DA PLANILHA-BASE":JSON.stringify(currentSession)===JSON.stringify(planned)?"IGUAL À BASE":"ALTERADO"};
+        if(!hasBase)return{day,status:outsidePlan?"FORA DA PLANILHA-BASE":"MONTADO MANUALMENTE"};
+        return{day,status:JSON.stringify(currentSession)===JSON.stringify(planned)?"IGUAL À BASE":"ALTERADO"};
       });
-      const differences=comparison.filter(item=>!outsidePlan&&item.status!=="IGUAL À BASE");
+      const differences=comparison.filter(item=>item.status==="ALTERADO");
       const comparisonText=comparison.map(item=>`${item.day} · ${item.status.toLocaleLowerCase("pt-BR")}`);
-      const summary=outsidePlan?"Semana criada fora da planilha-base. Revise manualmente os treinos antes de liberar.":differences.length?`${plural(differences.length, "treino diferente", "treinos diferentes")} da planilha-base. Confira se as alterações são intencionais.`:"Todos os treinos conferem com a planilha-base.";
+      const summary=!hasBase?"Confira os treinos montados manualmente antes de liberar.":differences.length?`${plural(differences.length, "treino diferente", "treinos diferentes")} da planilha-base. Confira se as alterações são intencionais.`:"Todos os treinos conferem com a planilha-base.";
       const recentHistory=weekHistory.slice(0,3).map(item=>`${new Date(Number(item.created_at)).toLocaleString("pt-BR")} · ${item.actor_email} · ${item.action}`);
       const aceitou=await pergunte({
         titulo:`Liberar esta semana para ${selected.split(" ")[0]}?`,
@@ -2326,22 +2321,46 @@ function Calendar() {
         title="Arraste para outro dia para trocar"><small>{workout?.type||fallback?.[0]||"Treino"}</small><b>{workout?.title||workout?.description||fallback?.[1]||"Adicionar treino"}</b><span>{workout?.steps?.length?`${workout.steps.length} etapas estruturadas · pronto para salvar`:"Ritmos individuais do aluno"}</span><div className="session-actions"><button onClick={()=>openWorkout(day)}>Abrir treino completo</button><button onClick={()=>{setMoveFrom(day);setMoveTo(labels.find(item=>item!==day)||"")}}>Mover</button><button className="delete" onClick={()=>setDeleteDay(day)}>Excluir</button></div></div>:<button className="outline" onClick={()=>openWorkout(day)}>Adicionar treino</button>}</article>})}</div>{saveState!=="idle"&&<div className={`week-save-state ${saveState}`}>{saveState==="saving"?"Salvando programação...":saveState==="saved"?"Programação salva com segurança ✓":"Não foi possível salvar. Tente novamente."}</div>}{publishMessage&&<div className={`week-publish-state ${publishState}`} role="status">{publishState==="publishing"?"Enviando semana…":publishMessage}</div>}{moveFrom&&<div className="week-action-confirm"><div><b>Mover treino de {moveFrom}</b><span>Se o destino já tiver treino, os dois trocarão de dia.</span></div><label>Novo dia<select value={moveTo} onChange={e=>setMoveTo(e.target.value)}>{labels.filter(day=>day!==moveFrom).map(day=><option key={day}>{day}</option>)}</select></label><button className="outline" onClick={()=>{setMoveFrom(null);setMoveTo("")}}>Cancelar</button><button className="gold" onClick={confirmMove}>Confirmar troca</button></div>}{deleteDay&&<div className="week-action-confirm delete-confirm"><div><b>Excluir o treino de {deleteDay}?</b><span>Ele será retirado do rascunho. O aluno só verá a mudança depois de salvar e liberar.</span></div><button className="outline" onClick={()=>setDeleteDay(null)}>Cancelar</button><button className="danger-confirm" onClick={confirmDelete}>Confirmar exclusão</button></div>}{advanceConfirm&&<div className="advance-confirm" role="alert"><div><b>Avançar {selected.split(" ")[0]} para a semana {nextPlanningWeek}?</b><span>Os treinos próprios da semana seguinte serão carregados como rascunho. Revise e libere somente quando estiver correto.</span></div><button className="outline" onClick={()=>{setAdvanceConfirm(false);setAdvanceState("idle")}}>Cancelar</button></div>}{advanceState==="error"&&<div className="advance-error">Não foi possível avançar a semana. Tente novamente.</div>}{confirmLock&&<div className="sensitive-confirm" role="alert"><div><b>Trancar a semana de {selected}?</b><span>Os treinos deixarão de aparecer imediatamente na área do aluno.</span></div><button className="outline" onClick={()=>setConfirmLock(false)}>Cancelar</button></div>}<div className="planner-footer"><div><b>{plural(readyWorkoutCount,"treino programado","treinos programados")}</b><span>{`${plural(weekDays.length,"dia programado","dias programados")} · ${current.plan}`}</span></div><div className="week-actions">{released&&currentPlanningWeek<currentPlanningTotal&&<button className={advanceConfirm?"advance-ready":"outline"} disabled={advanceState==="saving"} onClick={approveWeekAdvance}>{advanceState==="saving"?"Avançando...":advanceConfirm?"Confirmar avanço autorizado":`Avançar para semana ${nextPlanningWeek}`}</button>}<button className="outline" disabled={saveState==="saving"||publishState==="publishing"} onClick={()=>saveWeek("Rascunho")}>Salvar semana</button><button className={confirmLock?"danger-confirm":released?"outline":"gold"} disabled={saveState==="saving"||publishState==="publishing"} onClick={changeWeekVisibility}>{confirmLock?"Confirmar: trancar semana":released?(publishState==="error"?"Tentar envio novamente":"Trancar semana"):"Lançar semana →"}</button></div></div></div><aside className="programming-status"><header><span className="overline">CONTROLE RÁPIDO</span><h3>Alunos desta semana</h3><p>Veja quem ainda precisa receber treino.</p></header>{plannerAthletes.map(a=><button key={a.name} className={selected===a.name?"selected":""} onClick={()=>{setSelected(a.name);setReleased(a.status==="Liberada");setCopied(false);setConfirmLock(false)}}><span><b>{a.name}</b><small>{a.plan} · {a.week}</small></span><em className={a.status==="Sem treino"?"missing":a.status==="Revisar"?"review":a.status==="Liberada"?"released":"ready"}>{a.status}</em></button>)}<div className="programming-summary"><span><b>{statusCounts.missing}</b> sem treino</span><span><b>{statusCounts.review}</b> para revisar</span><span><b>{statusCounts.released}</b> {statusCounts.released === 1 ? "liberada" : "liberadas"}</span></div><button className="copy-athlete" onClick={openCopyOther}>Copiar treino de outro aluno</button></aside></section>{copyOtherOpen&&<div className="overlay" onMouseDown={e=>e.target===e.currentTarget&&setCopyOtherOpen(false)}><aside className="drawer copy-workout-drawer"><header><div><span className="overline">COPIAR ENTRE ALUNOS</span><h2>Escolha a origem dos treinos</h2><p>Destino: {selected} · semana de {weekTitle}</p></div><button onClick={()=>setCopyOtherOpen(false)}>×</button></header><label>Aluno de origem<select value={copyOtherAthlete} onChange={e=>{setCopyOtherAthlete(e.target.value);setCopyOtherState("idle")}}>{plannerAthletes.filter(athlete=>athlete.name!==selected).map(athlete=><option key={athlete.name}>{athlete.name}</option>)}</select></label><label>Semana de origem<input type="date" value={copyOtherWeek} onChange={e=>e.target.value&&setCopyOtherWeek(mondayOf(e.target.value))}/></label><section><small>DIAS QUE SERÃO COPIADOS</small><div className="copy-day-picker">{current.days.map(day=><button key={day} className={copyOtherDays.includes(day)?"selected":""} onClick={()=>toggleCopyDay(day)}>{day}</button>)}</div><p>Somente os dias marcados serão substituídos. Os demais treinos de {selected.split(" ")[0]} permanecerão como estão.</p></section>{copyOtherState==="empty"&&<div className="copy-other-message">Nenhum treino foi encontrado nos dias escolhidos dessa semana.</div>}{copyOtherState==="error"&&<div className="copy-other-message error">Não foi possível buscar os treinos. Tente novamente.</div>}{copyOtherState==="copied"&&<div className="copy-other-message success">Treinos copiados para o rascunho ✓</div>}<footer><button className="outline" onClick={()=>setCopyOtherOpen(false)}>Cancelar</button><button className="gold" disabled={!copyOtherDays.length||copyOtherState==="loading"} onClick={copyFromOtherAthlete}>{copyOtherState==="loading"?"Buscando treinos...":"Copiar dias escolhidos →"}</button></footer></aside></div>}{drawerDay&&<WorkoutDrawer key={selected} close={()=>setDrawerDay(null)} athleteName={selected} day={drawerDay} initial={sessions[drawerDay]} weekLabel={weekTitle} onSave={attachWorkout}/>}</>
 }
 
-function Races({races,onChange}:{races:any[];onChange:(races:any[])=>void}) {
+function Races({races,onChange,loadState,onRetry}:{races:any[];onChange:(update:(current:any[])=>any[])=>void;loadState:"loading"|"ready"|"error";onRetry:()=>void}) {
   const [saving,setSaving]=useState("");const [error,setError]=useState("");
-  const review=async(race:any,status:string,priority:string)=>{setSaving(race.id);setError("");try{await api.post("/api/races-records",{action:"review_race",id:race.id,status,priority});onChange(races.map(item=>item.id===race.id?{...item,status,priority}:item))}catch{setError(race.id)}finally{setSaving("")}};
-  return <><div className="section-title"><div><small>PLANEJAMENTO REAL</small><h2>Provas dos alunos</h2><p>Analise cada prova e defina a importância no planejamento.</p></div><b>{plural(races.length, "cadastrada")}</b></div>{races.length===0?<section className="calendar-empty"><b>Nenhuma prova cadastrada</b><span>Quando o aluno enviar uma prova, ela aparecerá aqui para sua análise.</span></section>:<section className="race-cards">{races.map(race=><article key={race.id}><span className={`pill ${race.status==="Aguardando análise"?"alert":""}`}>{race.status}</span><small>{new Date(`${race.race_date}T12:00:00`).toLocaleDateString("pt-BR")}</small><h3>{race.name}</h3><p>{race.athlete_name} · {race.distance}{race.city?` · ${race.city}`:""}</p>{race.goal&&<blockquote>Objetivo: {race.goal}</blockquote>}<label>Importância<select value={race.priority||"Prova A"} onChange={event=>onChange(races.map(item=>item.id===race.id?{...item,priority:event.target.value}:item))}><option>Prova A</option><option>Prova B</option><option>Treino</option></select></label><div>{race.status==="Aprovada"
-              ? <button className="race-cancel" disabled={saving===race.id} onClick={()=>review(race,"Aguardando análise",race.priority||"Prova A")}>{saving===race.id?"Salvando…":"Cancelar aprovação"}</button>
-              : <><button className="gold" disabled={saving===race.id} onClick={()=>review(race,"Aprovada",race.priority||"Prova A")}>{saving===race.id?"Salvando…":"Aprovar e usar no planejamento"}</button>{race.status!=="Descartada"&&<button className="outline" disabled={saving===race.id} onClick={()=>review(race,"Descartada",race.priority||"Treino")}>Não periodizar</button>}</>}</div>{error===race.id&&<small className="registration-error">Não foi possível salvar. Tente novamente.</small>}</article>)}</section>}</>;
+  const review=async(race:any,status:string,priority:string)=>{
+    setSaving(race.id);setError("");
+    try{
+      await api.post("/api/races-records",{action:"review_race",id:race.id,status,priority});
+      onChange(current=>current.map(item=>item.id===race.id?{...item,status,priority}:item));
+    }catch{setError(race.id)}finally{setSaving("")}
+  };
+  return <>
+    <div className="section-title"><div><small>PLANEJAMENTO REAL</small><h2>Provas dos alunos</h2><p>Analise cada prova e defina a importância no planejamento.</p></div>{loadState==="ready"&&<b>{plural(races.length, "cadastrada")}</b>}</div>
+    {loadState==="loading"?<section className="calendar-empty" role="status"><b>Carregando provas…</b></section>
+      :loadState==="error"?<section className="calendar-empty error" role="alert"><b>Não foi possível carregar as provas</b><button className="outline" onClick={onRetry}>Tentar novamente</button></section>
+      :races.length===0?<section className="calendar-empty"><b>Nenhuma prova cadastrada</b><span>Quando o aluno enviar uma prova, ela aparecerá aqui para sua análise.</span></section>
+      :<section className="race-cards">{races.map(race=><article key={race.id}>
+        <span className={`pill ${race.status==="Aguardando análise"?"alert":""}`}>{race.status}</span>
+        <small>{new Date(`${race.race_date}T12:00:00`).toLocaleDateString("pt-BR")}</small><h3>{race.name}</h3>
+        <p>{race.athlete_name} · {race.distance}{race.city?` · ${race.city}`:""}</p>
+        {race.goal&&<blockquote>Objetivo: {race.goal}</blockquote>}
+        <label>Importância<select value={race.priority||"Prova A"} disabled={saving===race.id} onChange={event=>{
+          const priority=event.target.value;
+          onChange(current=>current.map(item=>item.id===race.id?{...item,priority}:item));
+        }}><option>Prova A</option><option>Prova B</option><option>Treino</option></select></label>
+        <div>{race.status==="Aprovada"
+          ?<button className="race-cancel" disabled={Boolean(saving)} onClick={()=>review(race,"Aguardando análise",race.priority||"Prova A")}>{saving===race.id?"Salvando…":"Cancelar aprovação"}</button>
+          :<><button className="gold" disabled={Boolean(saving)} onClick={()=>review(race,"Aprovada",race.priority||"Prova A")}>{saving===race.id?"Salvando…":"Aprovar e usar no planejamento"}</button>{race.status!=="Descartada"&&<button className="outline" disabled={Boolean(saving)} onClick={()=>review(race,"Descartada",race.priority||"Treino")}>Não periodizar</button>}</>}
+        </div>{error===race.id&&<small className="registration-error" role="alert">Não foi possível salvar. Tente novamente.</small>}
+      </article>)}</section>}
+  </>;
 }
 
 function WorkoutDrawer({ close, athleteName, day, initial, weekLabel, onSave }: { close: () => void; athleteName:string; day:string; initial?:StructuredSession; weekLabel:string; onSave:(session:StructuredSession)=>void }) {
+  const editingTemplate=athleteName==="Planilha-base";
   const [steps,setSteps]=useState<EditorStep[]>(()=>readEditorSteps(initial?.steps?.length?initial.steps:[
     {kind:"simple",label:"Aquecimento",minutes:15,zone:"Z2"},
     {kind:"simple",label:"Desaquecimento",minutes:10,zone:"Z1"},
   ]));
   const repeatSteps=steps.filter((step):step is RepeatEditorStep=>step.kind==="repeat");
   const [tempoRun,setTempoRun]=useState(initial?.tempoRun||"Nenhum");
-  const [name,setName]=useState(initial?.title||"Intervalado por distância");
+  const [name,setName]=useState(initial?.title||"Treino por etapas");
   const [instructions,setInstructions]=useState((initial as any)?.instructions||"");
   const [writtenWorkout,setWrittenWorkout]=useState("");
   const [conversionMessage,setConversionMessage]=useState("");
@@ -2360,22 +2379,22 @@ function WorkoutDrawer({ close, athleteName, day, initial, weekLabel, onSave }: 
     setApprovedTempoRefs({});
     setApprovedTempoPaces({});
     setSaveWarning("");
+    if(editingTemplate){setZoneStatus("pending");return}
     setZoneStatus("loading");
-    fetch(`/api/performance-tests?athlete=${encodeURIComponent(athleteName)}`, {cache:"no-store"})
+    fetch(`/api/athlete-pace-zones?athlete=${encodeURIComponent(athleteName)}`, {cache:"no-store"})
       .then(response=>response.ok?response.json():Promise.reject())
-      .then(data=>{
+      .then((data:{zones:PaceZone[];tempoRuns:Array<{label:string;targetPace:number}>})=>{
         if(!active)return;
-        const approved=data.tests?.find((test:any)=>test.status==="Aprovado"&&parsedList(test.zones).length);
-        const zones=data.trainingZones??parsedList(approved?.zones);
-        const tempos=parsedList(approved?.tempo_runs);
-        setApprovedRefs(Object.fromEntries(zones.map((zone:any)=>[zone.z,`${paceInput(zone.slow)}–${paceInput(zone.fast)}/km · ${zone.source==="default"?"padrão do professor":"faixa individual aprovada"}`])));
-        setApprovedPaceMid(Object.fromEntries(zones.map((zone:any)=>[zone.z,(Number(zone.slow)+Number(zone.fast))/2])));
-        setApprovedTempoRefs(Object.fromEntries(tempos.map((tempo:any)=>[`Tempo Run ${tempo.label}`,`${paceInput(tempo.targetPace)}/km · ritmo individual aprovado`])));
-        setApprovedTempoPaces(Object.fromEntries(tempos.map((tempo:any)=>[`Tempo Run ${tempo.label}`,Number(tempo.targetPace)])));
+        const {zones,tempoRuns}=data;
+        const tempos=tempoRuns.filter(tempo=>Number(tempo.targetPace)>=120&&Number(tempo.targetPace)<=1200);
+        setApprovedRefs(Object.fromEntries(zones.map(zone=>[zone.z,`${paceInput(zone.slow)}–${paceInput(zone.fast)}/km · ${zone.source==="default"?"padrão do professor":"faixa individual aprovada"}`])));
+        setApprovedPaceMid(Object.fromEntries(zones.map(zone=>[zone.z,(zone.slow+zone.fast)/2])));
+        setApprovedTempoRefs(Object.fromEntries(tempos.map(tempo=>[`Tempo Run ${tempo.label}`,`${paceInput(tempo.targetPace)}/km · ritmo individual aprovado`])));
+        setApprovedTempoPaces(Object.fromEntries(tempos.map(tempo=>[`Tempo Run ${tempo.label}`,Number(tempo.targetPace)])));
         setZoneStatus(zones.length?"approved":"pending");
       }).catch(()=>{if(active)setZoneStatus("error")});
     return()=>{active=false};
-  },[athleteName]);
+  },[athleteName,editingTemplate]);
   const pendingRefs={Z1:"Zona ainda não aprovada",Z2:"Zona ainda não aprovada",Z3:"Zona ainda não aprovada",Z4:"Zona ainda não aprovada",Z5:"Zona ainda não aprovada"};
   const ref:Record<string,string>={...(approvedRefs||pendingRefs),...approvedTempoRefs};
   const paceReference={...(approvedPaceMid||{}),...approvedTempoPaces};
@@ -2408,10 +2427,13 @@ function WorkoutDrawer({ close, athleteName, day, initial, weekLabel, onSave }: 
     <button type="button" onClick={()=>setSteps(current=>current.flatMap(item=>item.id===step.id?[item,{...item,id:crypto.randomUUID()}]:[item]))}>Duplicar</button>
     <button type="button" className="remove-step" aria-label={`Remover ${step.label}, etapa ${index+1}`} onClick={()=>setSteps(current=>current.filter(item=>item.id!==step.id))}>Remover</button>
   </div>;
-  const applyQuickModel=(model:"leve"|"intervalado"|"tempo"|"longao")=>{
+  const applyQuickModel=(model:"leve"|"intervalado"|"fartlek"|"tempo"|"longao")=>{
     setSelectedQuickModel(model);setTempoRun("Nenhum");
-    const main=model==="intervalado"?{kind:"repeat",label:"Série principal",repetitions:6,effortMinutes:1,effortZone:"Z4",recoveryMinutes:2,recoveryZone:"Z1"}:{kind:"simple",label:model==="tempo"?"Tempo Run":"Corrida contínua",minutes:model==="leve"?30:model==="tempo"?20:70,zone:model==="tempo"?"Z3":"Z2"};
-    setName(model==="leve"?"Rodagem leve":model==="intervalado"?"Intervalado 6 × 1 minuto":model==="tempo"?"Tempo Run":"Longão");
+    const fartlek=model==="fartlek";
+    const main=fartlek||model==="intervalado"
+      ? {kind:"repeat",label:fartlek?"Fartlek":"Série principal",repetitions:6,effortMinutes:1,effortZone:"Z4",recoveryMinutes:2,recoveryZone:fartlek?"Z2":"Z1"}
+      : {kind:"simple",label:model==="tempo"?"Ritmo em Z3":"Corrida contínua",minutes:model==="leve"?30:model==="tempo"?20:70,zone:model==="tempo"?"Z3":"Z2"};
+    setName({leve:"Rodagem em Z2",intervalado:"Intervalado 6 × 1 minuto",fartlek:"Fartlek",tempo:"Ritmo em Z3",longao:"Longão"}[model]);
     setSteps(readEditorSteps([{kind:"simple",label:"Aquecimento",minutes:model==="leve"?5:10,zone:"Z1"},main,{kind:"simple",label:"Desaquecimento",minutes:model==="leve"?5:10,zone:"Z1"}]));
   };
   const convertWrittenWorkout=()=>{
@@ -2421,13 +2443,18 @@ function WorkoutDrawer({ close, athleteName, day, initial, weekLabel, onSave }: 
     // Parsing already follows the written sequence: never regroup by stage type.
     setSteps(parsed.blocks.map((block,index):EditorStep=>block.kind==="simple"
       ?{...block,id:`text-${index}`,label:block.label==="Parte principal"?"Corrida contínua":block.label,zone:editorZone(block.zone),activity:"run"}
-      :{...block,id:`text-${index}`,label:"Série principal",effortZone:editorZone(block.effortZone),recoveryZone:editorZone(block.recoveryZone),effortActivity:"run",recoveryActivity:"run"}));
-    setName(repeats.length?"Treino intervalado estruturado":"Treino contínuo estruturado");
+      :{...block,id:`text-${index}`,label:block.label||"Série principal",effortZone:editorZone(block.effortZone),recoveryZone:editorZone(block.recoveryZone),effortActivity:"run",recoveryActivity:"run"}));
+    setName(repeats.some(block=>block.label==="Fartlek")?"Fartlek":repeats.length?"Treino intervalado estruturado":"Treino contínuo estruturado");
     setConversionMessage(`${parsed.blocks.length} etapas reconhecidas. Confira abaixo antes de usar no dia.`);
   };
   const saveStructured=()=>{
     if(!hasSteps){setSaveWarning("Adicione pelo menos uma etapa antes de concluir o treino.");return}
-    if(missingTempoRun){setSaveWarning(`Este aluno ainda não tem ${missingTempoRun} aprovado. Aprove o teste antes de usar esse ritmo.`);return}
+    if(!editingTemplate&&missingTempoRun){
+      const message=zoneStatus==="loading"?"Aguarde a consulta dos ritmos do aluno."
+        :zoneStatus==="error"?"Não foi possível consultar os ritmos do aluno. Reabra o editor para tentar novamente."
+        :`Este aluno ainda não tem ${missingTempoRun} aprovado. Aprove o teste ou escolha uma zona na etapa.`;
+      setSaveWarning(message);return;
+    }
     setSaveWarning("");
     const repetitions=repeatSteps.reduce((sum,step)=>sum+step.repetitions,0);
     const structure=repetitions?`${repetitions} repetições`:"Treino contínuo";
@@ -2438,10 +2465,10 @@ function WorkoutDrawer({ close, athleteName, day, initial, weekLabel, onSave }: 
   return <div className="overlay" onMouseDown={event=>event.target===event.currentTarget&&close()}><aside className={`drawer workout-drawer ${compactMobile?"mobile-compact":"mobile-detailed"}`}>
     <header><div><span className="overline">TREINO DE {athleteName.toUpperCase()} · {day}</span><h2>{initial?.steps?.length?"Editar treino por etapas":"Montar treino por etapas"}</h2><p>Adicione etapas e escolha qualquer posição. O aluno receberá os passos exatamente nesta ordem.</p></div><div className="drawer-header-actions"><button className="mobile-editor-toggle" onClick={()=>setCompactMobile(value=>!value)}>{compactMobile?"Editar detalhes":"Edição rápida"}</button><button onClick={close} aria-label="Fechar">×</button></div></header>
     <div className="workout-target"><b>{athleteName}</b><span>{day} · Semana de {weekLabel}</span></div>
-    {athleteName!=="Planilha-base"&&<UpcomingRaceCards key={athleteName} athleteName={athleteName}/>}
-    <section className="mobile-workout-summary"><div><small>TREINO ATUAL</small><b>{name}</b><span>{durationLabel} · {steps.length} etapas</span></div><strong className={`zone-${zoneStatus}`}>{zoneStatus==="approved"?"ZONAS OK ✓":zoneStatus==="pending"?"ZONAS PENDENTES":zoneStatus==="loading"?"CONFERINDO ZONAS":"VERIFICAR ZONAS"}</strong></section>
+    {!editingTemplate&&<UpcomingRaceCards key={athleteName} athleteName={athleteName}/>}
+    <section className="mobile-workout-summary"><div><small>TREINO ATUAL</small><b>{name}</b><span>{durationLabel} · {steps.length} etapas</span></div>{!editingTemplate&&<strong className={`zone-${zoneStatus}`}>{zoneStatus==="approved"?"ZONAS OK ✓":zoneStatus==="pending"?"ZONAS PENDENTES":zoneStatus==="loading"?"CONFERINDO ZONAS":"VERIFICAR ZONAS"}</strong>}</section>
     <section className="written-workout-converter"><span className="overline">TRANSFORMAR TREINO ESCRITO</span><h3>Cole o treino e monte as etapas automaticamente</h3><p>Exemplo: 15 min Z1 + 6 x 1 min Z4 / 1 min Z1 + 10 min Z1</p><textarea value={writtenWorkout} onChange={event=>{setWrittenWorkout(event.target.value);setConversionMessage("")}} placeholder="Cole aqui o treino completo..."/><button onClick={convertWrittenWorkout}>Transformar em etapas ↓</button>{conversionMessage&&<small className={conversionMessage.startsWith("Não")||conversionMessage.startsWith("Digite")?"error":"success"}>{conversionMessage}</small>}</section>
-    <section className="quick-workout-models"><span className="overline">MODELOS OPCIONAIS</span><h3>{selectedQuickModel?"Modelo aplicado ao treino abaixo ✓":"Toque somente se quiser substituir o treino abaixo"}</h3><p>{selectedQuickModel?"As etapas foram trocadas. Confira e ajuste antes de atualizar.":"O treino que já estava salvo continua abaixo até você escolher um destes modelos."}</p><div><button className={selectedQuickModel==="leve"?"selected":""} onClick={()=>applyQuickModel("leve")}>Rodagem leve</button><button className={selectedQuickModel==="intervalado"?"selected":""} onClick={()=>applyQuickModel("intervalado")}>6 × 1 min Z4</button><button className={selectedQuickModel==="tempo"?"selected":""} onClick={()=>applyQuickModel("tempo")}>Tempo Run</button><button className={selectedQuickModel==="longao"?"selected":""} onClick={()=>applyQuickModel("longao")}>Longão</button></div></section>
+    <section className="quick-workout-models"><span className="overline">MODELOS OPCIONAIS</span><h3>{selectedQuickModel?"Modelo aplicado ao treino abaixo ✓":"Toque somente se quiser substituir o treino abaixo"}</h3><p>{selectedQuickModel?"As etapas foram trocadas. Confira e ajuste antes de atualizar.":"O treino que já estava salvo continua abaixo até você escolher um destes modelos."}</p><div><button className={selectedQuickModel==="leve"?"selected":""} onClick={()=>applyQuickModel("leve")}>Rodagem em Z2</button><button className={selectedQuickModel==="intervalado"?"selected":""} onClick={()=>applyQuickModel("intervalado")}>6 × 1 min Z4</button><button className={selectedQuickModel==="fartlek"?"selected":""} onClick={()=>applyQuickModel("fartlek")}>Fartlek</button><button className={selectedQuickModel==="tempo"?"selected":""} onClick={()=>applyQuickModel("tempo")}>Ritmo em Z3</button><button className={selectedQuickModel==="longao"?"selected":""} onClick={()=>applyQuickModel("longao")}>Longão</button></div></section>
     <section className="workout-completeness"><header><div><span className="overline">CONFERÊNCIA AUTOMÁTICA</span><h3>O aluno receberá o treino completo?</h3></div><b>{hasSteps&&completeParts.every(part=>part.ready)?"COMPLETO ✓":"FALTA UMA ETAPA"}</b></header><div>{completeParts.map((part,index)=><span key={part.id} className={part.ready?"ready":"missing"}><i>{part.ready?"✓":index+1}</i><b>{part.label}</b></span>)}</div>{!hasSteps&&<p>Adicione pelo menos uma etapa. Aquecimento, desaquecimento e repetições são opcionais.</p>}</section>
     <label>Nome do treino<input value={name} onChange={event=>setName(event.target.value)}/></label>
     <label>Orientação geral para o aluno <textarea value={instructions} onChange={event=>setInstructions(event.target.value)} placeholder="Ex.: controlar o início, fazer em terreno plano e não ultrapassar o ritmo proposto." maxLength={300}/></label>
@@ -2450,7 +2477,7 @@ function WorkoutDrawer({ close, athleteName, day, initial, weekLabel, onSave }: 
       <p className="stage-order-hint">Use ↑ e ↓ ou escolha a posição de cada etapa. Você também pode duplicar etapas e editar seus nomes.</p>
       {steps.map((step,index)=>{if(step.kind==="repeat"){const series=step;return <div className="series-builder" key={series.id}><div className="series-title"><i>{String(index+1).padStart(2,"0")}</i><span><small><input aria-label="Nome da série" value={series.label} onChange={event=>changeRepeat(series.id,{label:event.target.value})}/></small><b>{series.repetitions} × ({series.effortActivity==="walk"?"caminhar":"correr"} {amountText(series.effort,series.effortUnit)} {zoneLabel(series.effortZone)} + {series.recoveryActivity==="walk"?"caminhar":"correr"} {amountText(series.recovery,series.recoveryUnit)} {zoneLabel(series.recoveryZone)})</b></span></div><div className="series-fields"><label>Repetições<input type="number" min="1" max="30" value={series.repetitions} onChange={event=>changeRepeat(series.id,{repetitions:Math.max(1,+event.target.value)})}/></label><label>Quantidade<input type="number" min="1" max={series.effortUnit==="m"?10000:3600} value={series.effort} onChange={event=>changeRepeat(series.id,{effort:Math.max(1,+event.target.value)})}/></label><label>Medida<select value={series.effortUnit} onChange={event=>changeRepeat(series.id,{effortUnit:event.target.value as RepeatEditorStep["effortUnit"],effort:event.target.value==="m"?200:event.target.value==="s"?20:1})}><option value="s">Segundos</option><option value="min">Minutos</option><option value="m">Metros</option></select></label><label>Atividade<select value={series.effortActivity} onChange={event=>changeRepeat(series.id,{effortActivity:event.target.value as Activity})}><option value="run">Correr</option><option value="walk">Caminhar</option></select></label><label>Intensidade<select value={series.effortZone} onChange={event=>changeRepeat(series.id,{effortZone:event.target.value})}>{intensityOptions}</select></label><label>Recuperação<input type="number" min="0" max="3600" value={series.recovery} onChange={event=>changeRepeat(series.id,{recovery:Math.max(0,+event.target.value)})}/></label><label>Medida rec.<select value={series.recoveryUnit} onChange={event=>changeRepeat(series.id,{recoveryUnit:event.target.value as "s"|"min",recovery:event.target.value==="s"?40:2})}><option value="s">Segundos</option><option value="min">Minutos</option></select></label><label>Atividade rec.<select value={series.recoveryActivity} onChange={event=>changeRepeat(series.id,{recoveryActivity:event.target.value as Activity})}><option value="run">Correr</option><option value="walk">Caminhar</option></select></label><label>Zona rec.<select value={series.recoveryZone} onChange={event=>changeRepeat(series.id,{recoveryZone:event.target.value})}><option value={FREE_ZONE}>Livre</option>{["Z1","Z2","Z3"].map(value=><option key={value} value={value}>{value}</option>)}</select></label></div><p>{series.recovery>0?"✓ A recuperação acontece após cada repetição, inclusive a última.":"Sem recuperação entre as repetições."}</p>{stageControls(series,index)}</div>}return <div className="fixed-block editable-block" key={step.id}><i>{String(index+1).padStart(2,"0")}</i><span><small><input aria-label="Nome do passo" value={step.label} onChange={event=>changeExtra(step.id,{label:event.target.value})}/></small><b>{step.activity==="walk"?"Caminhar":"Correr"} {amountText(step.amount,step.unit)} {zoneDisplay(step.zone)}</b></span><label>Quantidade<input type="number" min={step.unit==="km"?0.001:0.01} step="any" value={step.amount} onChange={event=>changeExtra(step.id,{amount:Math.max(step.unit==="km"?0.001:0.01,+event.target.value)})}/></label><label>Medida<select value={step.unit} onChange={event=>changeExtra(step.id,{unit:event.target.value as StepUnit,amount:event.target.value==="km"?1:event.target.value==="m"?1000:event.target.value==="s"?30:10})}><option value="s">Segundos</option><option value="min">Minutos</option><option value="m">Distância (m)</option><option value="km">Distância (km)</option></select></label><label>Atividade<select value={step.activity} onChange={event=>changeExtra(step.id,{activity:event.target.value as Activity})}><option value="run">Correr</option><option value="walk">Caminhar</option></select></label><label>Intensidade<select value={step.zone} onChange={event=>changeExtra(step.id,{zone:event.target.value})}>{intensityOptions}</select></label>{stageControls(step,index)}</div>})}
     </section>
-    <div className={`builder-options zone-status-${zoneStatus}`}><label>Referência opcional de Tempo Run<select value={tempoRun} onChange={event=>setTempoRun(event.target.value)}>{["Nenhum","5 km","10 km","Meia maratona","Maratona"].map(value=><option key={value}>{value}</option>)}</select></label><label>Ritmos usados neste treino<input value={athleteName} readOnly/><small>{zoneStatus==="loading"?"Conferindo as zonas do aluno...":zoneStatus==="approved"?"Faixas disponíveis carregadas: individuais aprovadas ou padrão do professor ✓":zoneStatus==="pending"?"As zonas deste aluno ainda precisam ser liberadas pelo professor.":"Não foi possível consultar as zonas agora."}</small></label>{zoneStatus==="pending"&&<button className="release-zones-shortcut" onClick={()=>{close();window.dispatchEvent(new CustomEvent("zonasapp:open-tests",{detail:athleteName}))}}>Liberar zonas de {athleteName.split(" ")[0]} agora →</button>}</div>
+    <div className={`builder-options zone-status-${zoneStatus}`}><label>Referência opcional de Tempo Run<select value={tempoRun} onChange={event=>setTempoRun(event.target.value)}>{["Nenhum","5 km","10 km","Meia maratona","Maratona"].map(value=><option key={value}>{value}</option>)}</select></label><label>Ritmos usados neste treino<input value={athleteName} readOnly/><small>{editingTemplate?"Cada aluno usará as próprias referências de ritmo.":zoneStatus==="loading"?"Conferindo as zonas do aluno...":zoneStatus==="approved"?"Faixas individuais aprovadas ou padrão do professor ✓":zoneStatus==="pending"?"As zonas deste aluno ainda precisam ser liberadas pelo professor.":"Não foi possível consultar as zonas agora."}</small></label>{!editingTemplate&&zoneStatus==="pending"&&<button className="release-zones-shortcut" onClick={()=>{close();window.dispatchEvent(new CustomEvent("zonasapp:open-tests",{detail:athleteName}))}}>Liberar zonas de {athleteName.split(" ")[0]} agora →</button>}</div>
     <div className="student-builder-preview"><span className="overline">COMO {athleteName.split(" ")[0].toUpperCase()} VERÁ</span><h3>Leia e execute uma etapa por vez</h3>{instructions&&<p className="preview-instructions">Orientação: {instructions}</p>}{steps.map((step,index)=><article className={step.kind==="repeat"?"preview-repeat":""} key={step.id}><b>{index+1}</b><span><small>{step.label}{step.kind==="repeat"?` · REPITA ${step.repetitions} VEZES`:""}</small>{step.kind==="simple"?<><strong>{step.activity==="walk"?"Caminhe":"Corra"} {amountText(step.amount,step.unit)} {zoneDisplay(step.zone)}</strong><em>{zoneReference(step.zone)}</em></>:<><strong>{step.effortActivity==="walk"?"Caminhe":"Corra"} {amountText(step.effort,step.effortUnit)} {zoneDisplay(step.effortZone)}</strong><em>{zoneReference(step.effortZone)}</em>{step.recovery>0&&<i>Após cada repetição: {step.recoveryActivity==="walk"?"caminhar":"correr"} {amountText(step.recovery,step.recoveryUnit)} {zoneDisplay(step.recoveryZone)} · {zoneReference(step.recoveryZone)}</i>}</>}</span></article>)}{tempoRun!=="Nenhum"&&<p>Referência adicional: Tempo Run {tempoRun}</p>}</div>
     <div className="summary"><span>Duração estimada<b>{durationLabel}</b></span><span>Distância estimada<b>{estimatedKm===undefined?"—":`${estimatedKm.toLocaleString("pt-BR",{minimumFractionDigits:1})} km`}</b></span><span>Estrutura<b>{repeatSteps.length?`${repeatSteps.reduce((sum,step)=>sum+step.repetitions,0)} repetições`:"Treino contínuo"}</b></span></div>
     <footer><button className="outline" onClick={close}>Cancelar</button><button className="gold" disabled={!hasSteps} onClick={saveStructured}>{initial?.steps?.length?`Atualizar treino completo de ${day} →`:`Usar treino completo no dia ${day} →`}</button></footer>
@@ -2478,10 +2505,10 @@ type ZonaAprovada = { label: string; slow: number; fast: number; source?:string 
  * A origem é identificada no cartão; sem ambas as referências, o ritmo fica pendente.
  */
 function approvedZones(tests:unknown):Record<string,ZonaAprovada>{
-  const data=tests as {tests?:Array<Record<string,unknown>>;trainingZones?:Array<Record<string,unknown>>}|undefined;
+  const data=tests as {tests?:Array<Record<string,unknown>>;trainingZones?:Array<Record<string,unknown>>;tempoRuns?:Array<Record<string,unknown>>}|undefined;
   const approved=data?.tests?.find(test=>test.status==="Aprovado"&&parsedList(test.zones).length);
   const zones=data?.trainingZones??parsedList(approved?.zones);
-  const tempos=parsedList(approved?.tempo_runs).filter((tempo:any)=>Number(tempo.targetPace)>0).map((tempo:any)=>({z:`Tempo Run ${tempo.label}`,label:String(tempo.label),slow:Number(tempo.targetPace),fast:Number(tempo.targetPace),source:"individual"}));
+  const tempos=(data?.tempoRuns??parsedList(approved?.tempo_runs)).filter((tempo:any)=>Number(tempo.targetPace)>=120&&Number(tempo.targetPace)<=1200).map((tempo:any)=>({z:`Tempo Run ${tempo.label}`,label:String(tempo.label),slow:Number(tempo.targetPace),fast:Number(tempo.targetPace),source:"individual"}));
   return Object.fromEntries([...zones,...tempos].map((zone:any)=>[String(zone.z).toUpperCase(),{label:String(zone.label||""),slow:Number(zone.slow),fast:Number(zone.fast),source:zone.source}]));
 }
 

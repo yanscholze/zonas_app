@@ -480,10 +480,10 @@ test("says why a plan week could not be read, instead of blaming the coach's dat
   assert.match(client, /codigo==="coach_scope_required"/);
   assert.doesNotMatch(client, /não tem os treinos da semana \$\{calendarPlanWeek\} cadastrados/);
 
-  /* Vazio e falha viraram avisos diferentes: um diz que a semana está por
-     montar, o outro diz o que impediu de ler. */
+  /* Uma base vazia permite revisar o treino manual. Uma falha de leitura
+     continua identificando o erro que impediu a comparação. */
   assert.match(client, /Não foi possível ler a semana \$\{calendarPlanWeek\}/);
-  assert.match(client, /A semana \$\{calendarPlanWeek\} está vazia/);
+  assert.match(client, /Confira os treinos montados manualmente antes de liberar/);
 
   // Nem toda chamada passa por `api.*`; quem usa fetch direto agora traduz igual.
   assert.match(apiClient, /export function describeErrorCode\(code: string, status: number\): string/);
@@ -2629,7 +2629,7 @@ test("uses real coach dashboard counts and reviews every registered race", async
   const worker = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
   assert.match(client, /athletes\.filter\(athlete=>athlete\.distance===name\)\.length/);
   assert.match(client, /racesWaiting=pendingRaces\.filter/);
-  assert.match(client, /fetch\("\/api\/races-records"\)/);
+  assert.match(client, /fetch\("\/api\/races-records",\{cache:"no-store"\}\)/);
   assert.match(client, /action:"review_race"/);
   assert.match(client, /Aprovar e usar no planejamento/);
   // A lista de provas passou a ser recortada pela carteira de quem pede: sem

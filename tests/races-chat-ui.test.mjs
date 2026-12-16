@@ -8,7 +8,7 @@ import {build} from 'esbuild';
 
 const chrome='/usr/bin/google-chrome';
 const available=await access(chrome).then(()=>true,()=>false);
-test('browser registers multiple races, shows them in the coach calendar and exchanges workout replies without losing drafts',{skip:!available},async()=>{
+test('browser verifies race reviews, manually launched workouts and workout replies',{skip:!available},async()=>{
  const source=await readFile('app/ZonasAppClient.tsx','utf8');
  const save=source.slice(source.indexOf('  const saveRaceRecord=async('),source.indexOf('\n  const saveIntegration=',source.indexOf('  const saveRaceRecord=async(')));
  const racePage=source.slice(source.indexOf('    {tab==="Mais"&&moreView==="races"'),source.indexOf('\n    {tab==="Hoje"&&showTraining'));
@@ -18,7 +18,7 @@ test('browser registers multiple races, shows them in the coach calendar and exc
  import {api,describeError} from './app/api-client';import ZonasAppClient from './app/ZonasAppClient';import StudentRaceList from './app/StudentRaceList';import WorkoutChat from './app/WorkoutChat';
  import {daysUntilRace,nextUpcomingRace,saoPauloDate} from './shared/races';
  let raceDataOnServer=[],messages=[{id:'legacy',author_role:'coach',body:'Controle o ritmo no início.',created_at:1000}],calls=[],failRace=false,failMessage=false,duplicateAck=false,failCard=false,holdMessages=false,resolveOldMessages;
- let resolveOtherRaces;
+ let resolveOtherRaces,failRaceList=false;
  const athletes=['Aluno Teste','Outro Aluno'].map(name=>({name,initials:'AT',distance:'5 km',saved_plan:'5 km Bronze'}));
  const coach={authenticated:true,role:'coach',name:'Treinador Teste',email:'treinador@example.com',mustChangePassword:false};
  const avise=()=>{};
@@ -26,6 +26,10 @@ test('browser registers multiple races, shows them in the coach calendar and exc
   calls.push({path,options});
   if(path==='/api/athletes')return Response.json({athletes});
   if(path.startsWith('/api/training-weeks?'))return Response.json({weeks:[],week:null});
+  if(path==='/api/training-weeks'&&options.method==='POST')return Response.json({updatedAt:1000,providers:[{provider:'garmin',status:'sent',message:'Treino enviado'}]},{status:201});
+  if(path==='/api/athlete-planning'&&options.method==='POST')return Response.json({saved:true});
+  if(path.startsWith('/api/plan-template-overrides?'))return Response.json({override:null});
+  if(path.startsWith('/api/athlete-pace-zones?'))return Response.json({zones:[],tempoRuns:[]});
   if(['/api/pain-reports','/api/performance-tests','/api/access-requests'].includes(path))return Response.json({});
   if(path.includes('workout-messages')){
    if(options.method==='POST'){
@@ -38,11 +42,18 @@ test('browser registers multiple races, shows them in the coach calendar and exc
   if(path.includes('races-records')){
    if(options.method==='POST'){
     const body=JSON.parse(options.body);
+    if(body.action==='review_race'){
+     const race=raceDataOnServer.find(race=>race.id===body.id);
+     if(!race)return Response.json({error:'race_not_found'},{status:404});
+     Object.assign(race,{status:body.status,priority:body.priority});
+     return Response.json({id:body.id,status:body.status,priority:body.priority});
+    }
     if('athleteName' in body||failRace)return Response.json({error:'unexpected_field'},{status:400});
-    raceDataOnServer.push({id:'race'+raceDataOnServer.length,name:body.name,race_date:body.raceDate,distance:body.distance,city:body.city,goal:body.goal,status:'Aguardando análise'});
+    raceDataOnServer.push({id:'race'+raceDataOnServer.length,athlete_name:'Aluno Teste',name:body.name,race_date:body.raceDate,distance:body.distance,city:body.city,goal:body.goal,status:'Aguardando análise'});
     return Response.json({id:raceDataOnServer.at(-1).id},{status:201});
    }
    const athlete=new URL(path,'https://zonasapp.test').searchParams.get('athlete');
+   if(path==='/api/races-records'&&failRaceList)return Response.json({error:'database_unavailable'},{status:503});
    if(athlete==='Outro Aluno')return new Promise(resolve=>resolveOtherRaces=()=>resolve(Response.json({races:[{id:'other',name:'Corrida de março',race_date:'2099-03-20',distance:'5 km'}]})));
    if(athlete==='Aluno Teste'&&failCard){failCard=false;return Response.json({error:'database_unavailable'},{status:503})}
    return Response.json({races:[...raceDataOnServer],records:[]});
@@ -100,6 +111,19 @@ test('browser registers multiple races, shows them in the coach calendar and exc
   check(cards.every(card=>card.querySelector('header b').textContent==='Em '+daysUntilRace(card.querySelector('time').dateTime,today)+' dias'),'each card shows its own countdown');
   check(calls.some(call=>call.path.includes('athlete=Aluno%20Teste')),'cards scoped to selected athlete');
   check(cards.every(card=>card.scrollWidth<=card.clientWidth+1),'race cards fit mobile viewport');
+  stage='launch a manually structured week';
+  await click(document.querySelector('.planner-actions .gold'));
+  await click(button('Fartlek'));
+  await click(document.querySelector('.workout-drawer footer .gold'));
+  await click(button('Lançar semana →'));
+  await until(()=>button('Liberar para o aluno →'));
+  check(document.querySelector('.confirmacao-sistema').textContent.includes('montado manualmente'),'confirmation describes the manual workout');
+  await click(button('Liberar para o aluno →'));
+  const launch=calls.find(call=>call.path==='/api/training-weeks'&&call.options.method==='POST');
+  const launchedWeek=JSON.parse(launch.options.body);
+  check(launchedWeek.status==='Liberada'&&launchedWeek.sessions.TER.steps[1].recoveryZone==='Z2','a complete manual Fartlek launches with the prescribed recovery');
+  await until(()=>button('Trancar semana'));
+  stage='switch athlete and reload race cards';
   const selector=document.querySelector('.athlete-week-head select');
   flushSync(()=>{selector.value='Outro Aluno';selector.dispatchEvent(new Event('change',{bubbles:true}))});
   await until(()=>resolveOtherRaces);
@@ -107,6 +131,25 @@ test('browser registers multiple races, shows them in the coach calendar and exc
   resolveOtherRaces();
   await until(()=>document.querySelector('.weekly-planner .upcoming-race-card h3')?.textContent==='Corrida de março');
   check(document.querySelectorAll('.weekly-planner .upcoming-race-card h3').length===1,'only the new student race is displayed');
+  stage='coach race list';
+  failRaceList=true;
+  await click(button('Provas'));
+  await until(()=>document.querySelector('[role=alert]')?.textContent.includes('Não foi possível carregar as provas'));
+  check(!document.body.textContent.includes('Nenhuma prova cadastrada'),'loading errors do not look like an empty list');
+  failRaceList=false;
+  await click(button('Tentar novamente'));
+  const raceCard=name=>[...document.querySelectorAll('.race-cards article')].find(card=>card.querySelector('h3').textContent===name);
+  await until(()=>raceCard('Prova de janeiro'));
+  const selectPriority=raceCard('Prova de janeiro').querySelector('select');
+  flushSync(()=>{selectPriority.value='Treino';selectPriority.dispatchEvent(new Event('change',{bubbles:true}))});
+  await click(raceCard('Prova de janeiro').querySelector('.gold'));
+  await until(()=>raceCard('Prova de janeiro').querySelector('.pill').textContent==='Aprovada');
+  check(raceDataOnServer.find(race=>race.name==='Prova de janeiro').priority==='Treino','coach approval saves selected race priority');
+  await click(button('Calendário'));
+  raceDataOnServer.push({id:'newly-registered',athlete_name:'Aluno Teste',name:'Prova de abril',race_date:'2099-04-03',distance:'5 km',status:'Aguardando análise'});
+  await click(button('Provas'));
+  await until(()=>raceCard('Prova de abril'));
+  check(calls.filter(call=>call.path==='/api/races-records'&&call.options.method!=='POST').every(call=>call.options.cache==='no-store'),'coach list requests fresh data');
   stage='workout chat';holdMessages=true;
   mount(<WorkoutChat key="student" executionId="execution-1" student initiallyOpen/>);
   await until(()=>resolveOldMessages&&document.querySelector('.workout-chat textarea'));

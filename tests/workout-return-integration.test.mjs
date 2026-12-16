@@ -263,6 +263,23 @@ function insertZoneTest(f,id,zones,status='Aprovado'){
  f.insert("INSERT INTO performance_tests (id,athlete_name,test_date,test_type,distance_km,total_seconds,age,vam,vo2,fc_max,pace_seconds,zones,tempo_runs,status,created_at) VALUES (?,'Aluno Teste','2026-10-01','3km',3,900,30,'12','40',190,'300',?,?,?,?)",id,JSON.stringify(zones),JSON.stringify(referenceTempos),status,Date.now());
 }
 
+test('the active Tempo Run reference survives a full page of newer unapproved tests',async()=>{
+ const f=await fixture(),coach='c'.repeat(64);
+ try{
+  insertZoneTest(f,'active-reference',referenceZones);
+  for(let n=0;n<20;n++)insertZoneTest(f,`pending-${n}`,referenceZones,'Aguardando revisão');
+  f.insert("UPDATE performance_tests SET test_date='2026-11-01' WHERE status='Aguardando revisão'");
+  const tests=await(await f.request('/api/performance-tests?athlete=Aluno%20Teste','GET',null,coach)).json();
+  assert.equal(tests.tests.length,20);
+  assert.ok(tests.tests.every(test=>test.status==='Aguardando revisão'));
+  const editor=await(await f.request('/api/athlete-pace-zones?athlete=Aluno%20Teste','GET',null,coach)).json();
+  const student=await(await f.request('/api/student/performance-tests')).json();
+  assert.deepEqual(editor.tempoRuns,referenceTempos);
+  assert.deepEqual(tests.tempoRuns,editor.tempoRuns);
+  assert.deepEqual(student.tempoRuns,editor.tempoRuns);
+ }finally{f.sqlite.close()}
+});
+
 test('custom approval survives reload and an approved test cannot silently lose its active ranges through draft save',async()=>{
  const f=await fixture(),coach='c'.repeat(64);
  try{
