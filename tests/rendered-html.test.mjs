@@ -177,14 +177,14 @@ test("launching a week routes it through the student's selected integration", as
   const routeEnd = worker.indexOf("/** Histórico de cada movimento", routeStart);
   const route = worker.slice(routeStart, routeEnd);
 
-  assert.match(client, /liberada automaticamente às segundas-feiras à meia-noite/);
+  assert.match(client, /liberada automaticamente no primeiro dia escolhido, à meia-noite/);
   assert.match(client, /Lançar semana/);
   assert.doesNotMatch(client, /Enviar para o relógio/);
   assert.match(client, /calendarWeekLabel=outsidePlan\?/);
   assert.match(route, /normalizedWeek\.status === "Liberada"/);
   assert.match(route, /publicarSemanaParaIntegracaoEscolhida/);
   assert.match(route, /foraDaCarteira\(env, request, athleteName\)/);
-  assert.match(route, /week_start_must_be_monday/);
+  assert.doesNotMatch(route, /week_start_must_be_monday/);
   assert.match(worker, /profile\.integration/);
   assert.match(worker, /selected === "Garmin"/);
   assert.match(worker, /selected === "Amazfit"/);
@@ -1212,7 +1212,7 @@ test("advances a plan week only after explicit coach approval", async () => {
   assert.match(source, /await saveWeek\("Concluída"\)/);
   assert.match(source, /released&&currentPlanningWeek<currentPlanningTotal/);
   assert.match(source, /Os treinos próprios da semana seguinte serão carregados como rascunho/);
-  assert.match(source, /await sessionsForSavedPlanWeek\(current\.plan,nextPlanningWeek,current\.days\)/);
+  assert.match(source, /await sessionsForSavedPlanWeek\(current\.plan,nextPlanningWeek,preferredDays\)/);
   assert.match(source, /status:"Rascunho"/);
   assert.match(source, /phaseForPlanWeek\(current\.plan,nextPlanningWeek\)/);
 });
@@ -1220,12 +1220,12 @@ test("advances a plan week only after explicit coach approval", async () => {
 test("shows a different base-plan template when the coach navigates between weeks", async () => {
   const source = await readFile(new URL("../app/ZonasAppClient.tsx", import.meta.url), "utf8");
   assert.match(source, /calendarPlanWeek/);
-  assert.match(source, /await sessionsForSavedPlanWeek\(current\.plan,calendarPlanWeek,current\.days\)/);
+  assert.match(source, /await sessionsForSavedPlanWeek\(current\.plan,calendarPlanWeek,preferredDays\)/);
   assert.match(source, /weekLabel:calendarWeekLabel/);
   assert.match(source, /calendarWeekLabel=outsidePlan\?/);
   assert.match(source, /aria-label="Escolher semana da planilha"/);
   assert.match(source, /onChange=\{e=>setCalendarPlanWeek\(Number\(e\.target\.value\)\)\}/);
-  assert.match(source, /onChange=\{e=>\{if\(!e\.target\.value\)return;setWeekStart\(mondayOf\(e\.target\.value\)\)\}\}/);
+  assert.match(source, /onChange=\{e=>chooseWeekStart\(e\.target\.value\)\}/);
   assert.doesNotMatch(source, /savedNumber.*setCalendarPlanWeek/);
   assert.match(source, /Usar semana \$\{calendarPlanWeek\} da planilha-base/);
   assert.match(source, /replaceWithBasePlanWeek/);
@@ -1247,7 +1247,7 @@ test("uses permanent library edits when loading or advancing an athlete week", a
   const worker = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
   assert.match(source, /api\/plan-template-overrides\?plan=/);
   assert.match(source, /data\.override\?\.sessions/);
-  assert.match(source, /await sessionsForSavedPlanWeek\(current\.plan,nextPlanningWeek,current\.days\)/);
+  assert.match(source, /await sessionsForSavedPlanWeek\(current\.plan,nextPlanningWeek,preferredDays\)/);
   assert.match(worker, /plan_template_overrides/);
   // O conflito passou a ser por dono + planilha + semana. Sem o dono, dois
   // treinadores editando a semana 3 de planilhas homônimas gravavam na mesma
@@ -1586,7 +1586,7 @@ test("identifies an active student and scopes every student query to that athlet
   assert.ok(athleteDataReads.every(({ values }) => values[0] === "Everton Barbosa"));
   assert.ok(athleteDataReads.every(({ values }) => !values.includes("Marina Costa")));
   const weekRead = reads.find(({ sql }) => sql.includes("FROM training_weeks"));
-  assert.equal(weekRead.values[1], "2026-10-12", "aluno deve consultar a segunda-feira usada na semana liberada pelo treinador");
+  assert.deepEqual(weekRead.values.slice(1), ["2026-10-07","2026-10-13"], "aluno deve encontrar uma semana iniciada em qualquer um dos sete dias do período");
 });
 
 test("identifies the authorized coach on protected APIs", async () => {
@@ -2077,14 +2077,13 @@ test("shows only the real released workout for the current Brazilian day", async
   assert.doesNotMatch(source, /Garmin conectado · alertas/);
   assert.match(workerSource, /week_start = \? AND status = 'Liberada'/);
   assert.match(workerSource, /currentWeekStart/);
-  assert.match(workerSource, /const currentWeekStart = weekStartOf\(Date\.now\(\)\)/);
+  assert.match(workerSource, /releasedWeekOn\(env, athleteName, dateInSaoPaulo\(now\)\)/);
   assert.doesNotMatch(workerSource, /brazilNow\.setUTCDate\(brazilNow\.getUTCDate\(\) - brazilDay\)/);
 });
 
 test("uses the current calendar week when the coach previews the student area", async () => {
   const source = await readFile("app/ZonasAppClient.tsx", "utf8");
-  assert.match(source, /const currentWeekStart=mondayOf\(todayInSaoPaulo\(\)\)/);
-  assert.match(source, /weekStart=\$\{currentWeekStart\}/);
+  assert.match(source, /&date=\$\{todayInSaoPaulo\(\)\}/);
   assert.doesNotMatch(source, /weekStart=2026-08-09/);
 });
 
@@ -2728,7 +2727,7 @@ test("guides the coach through a simpler three-step weekly workflow", async () =
   assert.match(client, /Só aparece depois de liberar/);
   assert.match(client, /Usar semana.*da planilha-base/);
   assert.match(client, /Abrir treino completo/);
-  assert.match(client, /aria-label="Escolher data da semana"/);
+  assert.match(client, /aria-label="Escolher o primeiro dia da semana"/);
   assert.match(css, /\.coach-week-guide\{/);
   assert.match(css, /\.planner-footer\{position:sticky/);
 });
@@ -3137,7 +3136,7 @@ test("lets the coach email be configured instead of hardcoding one address", asy
   assert.doesNotMatch(auth, /initialPassword\s*(\?\?|\|\|)\s*"/, "não pode haver senha padrão embutida");
   assert.match(auth, /if \(!initialPassword \|\| passwordProblem\(initialPassword\)\) return "not_configured";/);
   assert.match(auth, /if \(!coachEmail \|\| !isValidEmail\(coachEmail\)\) return "not_configured";/);
-  assert.match(worker, /coach_account_not_configured/);
+  assert.match(worker, /await ensureCoachAccount\(env\.DB, coachEmailOf\(env\), env\.COACH_INITIAL_PASSWORD\)/);
 });
 
 test("explains why the sign-in form refuses instead of freezing the button", async () => {
@@ -3381,11 +3380,12 @@ test("scopes the training weeks query to the requested athlete", async () => {
 
 test("lets the student finish a workout without typing any number", async () => {
   const worker = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
+  const accuracy = await readFile(new URL("../shared/workout-accuracy.ts", import.meta.url), "utf8");
   const client = await readFile(new URL("../app/ZonasAppClient.tsx", import.meta.url), "utf8");
   // Antes o registro exigia tempo ou distância: quem só correu não conseguia
   // avisar o treinador de que tinha feito o treino.
   assert.doesNotMatch(worker, /actual_result_required/);
-  assert.match(worker, /Concluído sem medição/);
+  assert.match(accuracy, /Concluído sem medição/);
   assert.match(worker, /const temMedida\s*=/);
   // E quem não treinou também precisa conseguir registrar.
   assert.match(worker, /if \(acao === "skip"\)/);

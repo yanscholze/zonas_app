@@ -156,14 +156,16 @@ export function expandStages(steps: unknown): PlannedStage[] {
   const append = (raw: Record<string, unknown>, label: string, intensity = intensityOf(label)) => {
     if (stages.length >= 500) return;
     const target = object(raw.target);
-    const savedRange=String(raw.pace||'').match(/(\d{1,2}):([0-5]\d)\s*[–-]\s*(\d{1,2}):([0-5]\d)/);
-    const savedPaces=savedRange?[Number(savedRange[1])*60+Number(savedRange[2]),Number(savedRange[3])*60+Number(savedRange[4])]:[];
-    const free=raw.zone===null||String(raw.zone).toLowerCase()==='livre';
+    const savedRange=String(raw.pace||'').match(/^(\d{1,2}):([0-5]\d)(?:\s*[–-]\s*(\d{1,2}):([0-5]\d))?(?:\s*\/km|\s*$)/);
+    const savedPace=savedRange?Number(savedRange[1])*60+Number(savedRange[2]):null;
+    const secondPace=savedRange?.[3]?Number(savedRange[3])*60+Number(savedRange[4]):savedPace;
+    const zone=String(target.zone??raw.zone??'').trim();
+    const free=zone.toLowerCase()==='livre'||(!zone&&raw.zone===null);
     stages.push({ index: stages.length, label: label.slice(0, 160), intensity,
       activity: raw.activity === "walk" ? "walk" : "run",
       seconds: positive(raw.seconds) ?? (positive(raw.minutes) ? Number(raw.minutes) * 60 : null),
-      meters: positive(raw.meters ?? raw.distanceMeters), zone: String(target.zone ?? raw.zone ?? "") || null,
-      paceFastSeconds:free?null:positive(target.paceFastSeconds)??(savedPaces.length?Math.min(...savedPaces):null), paceSlowSeconds:free?null:positive(target.paceSlowSeconds)??(savedPaces.length?Math.max(...savedPaces):null),
+      meters: positive(raw.meters ?? raw.distanceMeters), zone: zone || null,
+      paceFastSeconds:free?null:positive(target.paceFastSeconds)??(savedPace&&secondPace?Math.min(savedPace,secondPace):null), paceSlowSeconds:free?null:positive(target.paceSlowSeconds)??(savedPace&&secondPace?Math.max(savedPace,secondPace):null),
     });
   };
   for (const value of Array.isArray(steps) ? steps.slice(0, 100) : []) {
@@ -349,7 +351,7 @@ export function buildActivityResult(input: {
   return {
     version: 1, provider: input.provider, activityId: input.activityId, startedAt: input.startedAt, importedAt: Date.now(),
     title: String(raw.activityName ?? raw.title ?? "Atividade concluída").slice(0, 160),
-    workoutId: remoteWorkoutId(raw), workoutMatch: input.workoutMatch ?? "unmatched", complete: input.complete ?? true, mappingVersion: 4,
+    workoutId: remoteWorkoutId(raw), workoutMatch: input.workoutMatch ?? "unmatched", complete: input.complete ?? true, mappingVersion: 5,
     summary: readMetrics(summaryRaw), laps,
     charts: input.provider === "Garmin" ? chartSeries(raw.charts) : [],
     zones: input.provider === "Garmin" ? connectZones(summaryRaw) : [],
@@ -385,7 +387,7 @@ function combineMetrics(parts: Metrics[]): Metrics {
 export function enrichPaceEvidence(result:ActivityResult,charts:unknown):ActivityResult{
  const segments=paceSegments(charts);let clock=0;
  const windows=result.laps.map(lap=>{const start=clock;clock+=Number(lap.metrics.durationSeconds)||0;return {start,end:clock}});
- return {...result,mappingVersion:4,stages:result.stages.map(stage=>{
+ return {...result,mappingVersion:Math.max(4,result.mappingVersion??0),stages:result.stages.map(stage=>{
   const ranges=stage.lapIndexes.map(index=>windows[index]).filter(Boolean);
   const paceEvidence=measuredPaceEvidence(segments,ranges,stage.paceFastSeconds,stage.paceSlowSeconds);
   return {...stage,paceEvidence};

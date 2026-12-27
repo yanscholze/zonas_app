@@ -2,6 +2,7 @@ import type { Metrics, PlannedStage } from './activity-results.ts';
 import {PACE_TOLERANCE_SECONDS,type PaceEvidence} from './pace-adherence.ts';
 type Stage=PlannedStage & {metrics?:Metrics|null;paceEvidence?:PaceEvidence};
 const positive=(value:unknown):value is number=>typeof value==='number'&&Number.isFinite(value)&&value>0;
+const needsPace=(stage:Stage)=>Boolean(stage.zone&&stage.zone.toLowerCase()!=='livre')||positive(stage.paceFastSeconds);
 export const ACCURACY_TOLERANCE={timeSeconds:300,distanceMeters:100,paceSeconds:PACE_TOLERANCE_SECONDS};
 /** A measured pace is either in the prescribed band (plus GPS margin) or outside. */
 export function rangeAccuracy(actual:number,fast:number,slow:number):number{
@@ -20,13 +21,12 @@ export function calculateWorkoutAccuracy(stages:Stage[],summary:Metrics,fallback
  const paceScores:Array<{score:number;weight:number;main:boolean}>=[],volumeScores:Array<{score:number;weight:number;main?:boolean}>=[];
  let totalVolume:number|null=null,timeError=0,distanceError=0,timeMeasured=false,distanceMeasured=false;
  let mappedWeight=0,sampleWeight=0,missingPace=false;
- const mapped=stages.filter(s=>s.metrics&&Object.values(s.metrics).some(positive));
+ const mapped=stages.filter(s=>s.metrics&&(positive(s.metrics.durationSeconds)||positive(s.metrics.distanceMeters)||positive(paceOf(s.metrics))||positive(s.paceEvidence?.seconds)));
  for(const stage of mapped){
   const metrics=stage.metrics!,w=weight(stage);mappedWeight+=w;
   if(positive(stage.meters)&&metrics.distanceMeters!==undefined){distanceError+=Math.abs(metrics.distanceMeters-stage.meters);distanceMeasured=true}
   else if(positive(stage.seconds)&&metrics.durationSeconds!==undefined){timeError+=Math.abs(metrics.durationSeconds-stage.seconds);timeMeasured=true}
-  const needsPace=Boolean(stage.zone&&stage.zone.toLowerCase()!=='livre')||positive(stage.paceFastSeconds);
-  if(!needsPace)continue;
+  if(!needsPace(stage))continue;
   if(!positive(stage.paceFastSeconds)||!positive(stage.paceSlowSeconds)){missingPace=true;continue}
   const evidence=stage.paceEvidence,pace=paceOf(metrics);
   if(evidence&&evidence.seconds>0){
@@ -42,10 +42,9 @@ export function calculateWorkoutAccuracy(stages:Stage[],summary:Metrics,fallback
  else if(allDistance&&summary.distanceMeters!==undefined)totalVolume=volumeAccuracy(summary.distanceMeters,totalDistance,ACCURACY_TOLERANCE.distanceMeters);
  if(!mapped.length&&stages.length){
   const samePace=stages.every(s=>s.paceFastSeconds===stages[0].paceFastSeconds&&s.paceSlowSeconds===stages[0].paceSlowSeconds);
-  const needsPace=stages.some(s=>s.zone&&s.zone.toLowerCase()!=='livre'||positive(s.paceFastSeconds));
   const pace=paceOf(summary);
   if(samePace&&positive(stages[0].paceFastSeconds)&&positive(stages[0].paceSlowSeconds)&&positive(pace))paceScores.push({score:rangeAccuracy(pace,stages[0].paceFastSeconds,stages[0].paceSlowSeconds),weight:1,main:true});
-  else if(needsPace)missingPace=true;
+  else if(stages.some(needsPace))missingPace=true;
   if((allTime||allDistance)&&totalVolume!==null&&!missingPace)mappedWeight=totalWeight;
  }
  if(!stages.length&&fallback){
@@ -62,7 +61,7 @@ export function calculateWorkoutAccuracy(stages:Stage[],summary:Metrics,fallback
  const measured=!missingPace&&(volume!==null||pace!==null);
  const correct=measured?Math.round((volume??100)*(pace??100)/100*coverage):0;
  const precision=!measured?'none':pace===null?'volume':sampleWeight>0?'samples':'averages';
- const classification=!measured?'Dados insuficientes para avaliar':coverage<.995?'Avaliação parcial':correct>=80?'Dentro do planejado':correct>=60?'Parcialmente correto':'Fora do planejado';
+ const classification=!measured?(mapped.length||Object.values(summary).some(positive)?'Dados insuficientes para avaliar':'Concluído sem medição'):coverage<.995?'Avaliação parcial':correct>=80?'Dentro do planejado':correct>=60?'Parcialmente correto':'Fora do planejado';
  const note=!measured?'Não foi possível verificar as zonas/ritmos prescritos; volume isolado não comprova acerto.':`${precision==='samples'?'Ritmo avaliado pelos pontos registrados':precision==='averages'?'Estimativa pelo ritmo médio das etapas':'Apenas volume, sem zona-alvo'}. Cobertura das etapas: ${Math.round(coverage*100)}%. Tolerância total: 5 min ou 100 m; ritmo: ±${PACE_TOLERANCE_SECONDS} s/km. Aquecimento não compensa ritmo errado na parte principal.`;
  return {correct,wrong:measured?100-correct:0,classification,measured,precision,coverage:Math.round(coverage*100),volumeScore:volume,paceScore:pace,note};
 }

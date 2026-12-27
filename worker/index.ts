@@ -5,6 +5,7 @@ import { treinoParaGarmin } from "./garmin-treino";
 import { entrar as entrarNoGarmin, renovar as renovarGarmin, subirTreino as subirTreinoNoGarmin, agendarTreino as agendarTreinoNoGarmin, listarAtividades as listarAtividadesGarmin, lerAtividade as lerAtividadeGarmin, type Sessao as GarminSessao } from "./garmin-conexao";
 import { effectivePaceZones, parsePaceZones, validPaceZone } from "../shared/training-zones";
 import { calculateWorkoutAccuracy } from "../shared/workout-accuracy";
+import { shiftIsoDate, weekDaysFrom } from "../shared/schedule-days";
 import { expandStages, estimateWorkoutVolume, buildActivityResult, parseActivityResult, remoteWorkoutId, stepsFromGarminWorkout, object, type ActivityResult } from "../shared/activity-results";
 import { calculateFiveMinuteTest } from "../shared/five-minute-test";
 import {
@@ -695,8 +696,12 @@ const idempotentWriteRoutes = new Set([
 async function preventDuplicateSubmission(request: Request, url: URL, env: Env, actorEmail: string): Promise<Response | null> {
   if (["GET","HEAD","OPTIONS"].includes(request.method.toUpperCase())) return null;
   if (idempotentWriteRoutes.has(url.pathname)) return null;
-  await ensureTables(env, schema.requestDeduplication);
   const body = await request.clone().text();
+  if (url.pathname === "/api/dev/coaches" || url.pathname === "/api/equipe") {
+    const action = object(JSON.parse(body)).action;
+    if (action === "visit" || action === "stop") return null;
+  }
+  await ensureTables(env, schema.requestDeduplication);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${request.method}|${url.pathname}|${body}`));
   const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
   const id = `${actorEmail}|${hash}`;
@@ -1526,17 +1531,19 @@ async function accessRequestsCoachApi(request: Request, env: Env): Promise<Respo
 async function studentDashboardApi(request: Request, env: Env, athleteName: string): Promise<Response> {
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
   await ensureTables(env, schema.trainingWeeks, schema.athleteProfiles, schema.athleteRaces, schema.personalRecords);
-  /* A grade e os registros usam semana iniciada na segunda. Esta consulta
-     ainda calculava domingo; a semana liberada ficava invisível no dashboard
-     autenticado do aluno, embora aparecesse no calendário do professor. */
-  const currentWeekStart = weekStartOf(Date.now());
+  const now = Date.now();
   const [week, profile, races, records] = await Promise.all([
-    env.DB.prepare("SELECT * FROM training_weeks WHERE athlete_name = ? AND week_start = ? AND status = 'Liberada' LIMIT 1").bind(athleteName, currentWeekStart).first(),
+    releasedWeekOn(env, athleteName, dateInSaoPaulo(now)),
     env.DB.prepare("SELECT integration FROM athlete_profiles WHERE athlete_name = ? LIMIT 1").bind(athleteName).first(),
     env.DB.prepare("SELECT * FROM athlete_races WHERE athlete_name = ? ORDER BY race_date ASC").bind(athleteName).all(),
     env.DB.prepare("SELECT * FROM personal_records WHERE athlete_name = ? ORDER BY updated_at DESC").bind(athleteName).all(),
   ]);
-  return Response.json({ athleteName, currentWeekStart, week: week ?? null, profile: profile ?? null, races: races.results, records: records.results });
+  return Response.json({ athleteName, currentWeekStart: week?.week_start ?? weekStartOf(now), week: week ?? null, profile: profile ?? null, races: races.results, records: records.results });
+}
+
+function releasedWeekOn(env:Env,athlete:string,date:string){
+  return env.DB.prepare("SELECT * FROM training_weeks WHERE athlete_name = ? AND week_start BETWEEN ? AND ? AND status = 'Liberada' ORDER BY week_start DESC LIMIT 1")
+    .bind(athlete,shiftIsoDate(date,-6),date).first<{week_start:string;sessions:string}>();
 }
 
 async function studentProfileApi(request: Request, env: Env, athleteName: string): Promise<Response> {
@@ -1934,7 +1941,7 @@ async function athletePaceZonesApi(request:Request,env:Env):Promise<Response>{
 
 async function queuePaceRefresh(env:Env,athlete:string){
   await ensureTables(env,schema.trainingWeekPublications,schema.paceRefreshJobs);
-  await env.DB.prepare("INSERT INTO pace_refresh_jobs (id,athlete_name,week_start,requested_at,lease_until) SELECT p.id,p.athlete_name,p.week_start,?,0 FROM training_week_publications p JOIN training_weeks w ON w.athlete_name=p.athlete_name AND w.week_start=p.week_start WHERE p.athlete_name=? AND p.provider='garmin' AND p.week_start>=? AND w.status='Liberada' AND p.status NOT IN ('not_connected','not_published') ON CONFLICT(athlete_name,week_start) DO UPDATE SET requested_at=excluded.requested_at,lease_until=0").bind(Date.now(),athlete,weekStartOf(Date.now())).run();
+  await env.DB.prepare("INSERT INTO pace_refresh_jobs (id,athlete_name,week_start,requested_at,lease_until) SELECT p.id,p.athlete_name,p.week_start,?,0 FROM training_week_publications p JOIN training_weeks w ON w.athlete_name=p.athlete_name AND w.week_start=p.week_start WHERE p.athlete_name=? AND p.provider='garmin' AND p.week_start>=? AND w.status='Liberada' AND p.status NOT IN ('not_connected','not_published') ON CONFLICT(athlete_name,week_start) DO UPDATE SET requested_at=excluded.requested_at,lease_until=0").bind(Date.now(),athlete,shiftIsoDate(dateInSaoPaulo(Date.now()),-6)).run();
 }
 
 async function trainingZoneDefaultsApi(request:Request,env:Env):Promise<Response>{
@@ -2151,6 +2158,12 @@ async function trainingWeeksApi(request: Request, env: Env): Promise<Response> {
   if (request.method === "GET") {
     const athlete = url.searchParams.get("athlete");
     const weekStart = url.searchParams.get("weekStart");
+    const date = url.searchParams.get("date");
+    if (athlete && date) {
+      if (!isIsoDate(date)) return Response.json({ error: "invalid_week_start" }, { status: 400 });
+      const denied = await foraDaCarteira(env, request, athlete); if (denied) return denied;
+      return Response.json({ week: await releasedWeekOn(env, athlete, date) });
+    }
     if (athlete && weekStart) {
       const [row, history, publications] = await Promise.all([
         env.DB.prepare(`SELECT * FROM training_weeks WHERE athlete_name = ? AND week_start = ? AND ${carteira.clausula} LIMIT 1`).bind(athlete, weekStart, ...carteira.valores).first(),
@@ -2186,7 +2199,6 @@ async function trainingWeeksApi(request: Request, env: Env): Promise<Response> {
     if (fora) return fora;
 
     if (input.action === "publish") {
-      if (new Date(`${weekStart}T00:00:00Z`).getUTCDay() !== 1) return Response.json({ error: "week_start_must_be_monday" }, { status: 400 });
       const week = await env.DB.prepare("SELECT sessions,training_days,plan,phase,week_label FROM training_weeks WHERE athlete_name = ? AND week_start = ? LIMIT 1")
         .bind(athleteName, weekStart).first() as { sessions?: string; training_days?: string; plan?: string; phase?: string; week_label?: string } | null;
       if (!week) return Response.json({ error: "week_not_saved" }, { status: 404 });
@@ -2211,7 +2223,6 @@ async function trainingWeeksApi(request: Request, env: Env): Promise<Response> {
     const trainingDays = diasDeTreino(input.trainingDays);
     if (!input.sessions || Array.isArray(input.sessions) || typeof input.sessions !== "object") return Response.json({ error: "invalid_sessions" }, { status: 400 });
     if (boundedText(input.status ?? "Rascunho", 30) === "Liberada") {
-      if (new Date(`${weekStart}T00:00:00Z`).getUTCDay() !== 1) return Response.json({ error: "week_start_must_be_monday" }, { status: 400 });
       const sessions = input.sessions as Record<string, unknown>;
       const incompleteDays = trainingDays.filter(day => {
         const session = sessions[day];
@@ -2231,17 +2242,26 @@ async function trainingWeeksApi(request: Request, env: Env): Promise<Response> {
     const changedFromBase=baseComparison.filter(item=>!item.endsWith(":IGUAL À BASE")).length;
     const action = !existingWeek ? "Semana criada" : normalizedWeek.status === "Liberada" && existingWeek.status !== "Liberada" ? `Semana liberada · ${changedFromBase} alteração(ões) da base` : normalizedWeek.status === "Trancada" ? "Semana trancada" : "Semana atualizada";
     const actorEmail = normalizedAuthenticatedEmail(request) || "preview@zonasapp.local";
-    await env.DB.batch([env.DB.prepare(`INSERT INTO training_weeks
+    const [saved] = await env.DB.batch([env.DB.prepare(`INSERT INTO training_weeks
       (id, athlete_name, week_start, plan, phase, week_label, training_days, sessions, status, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE ? = 1 OR NOT EXISTS (
+        SELECT 1 FROM training_weeks WHERE athlete_name = ? AND week_start <> ? AND week_start BETWEEN ? AND ?
+      )
       ON CONFLICT(athlete_name, week_start) DO UPDATE SET
         plan=excluded.plan, phase=excluded.phase, week_label=excluded.week_label,
         training_days=excluded.training_days, sessions=excluded.sessions,
         status=excluded.status, updated_at=excluded.updated_at`)
-      .bind(id, athleteName, weekStart, normalizedWeek.plan, normalizedWeek.phase, normalizedWeek.week_label, normalizedWeek.training_days, normalizedWeek.sessions, normalizedWeek.status, updatedAt),
-      env.DB.prepare("INSERT INTO training_week_audit (id, athlete_name, week_start, actor_email, action, changed_fields, previous_snapshot, new_snapshot, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(id, athleteName, weekStart, normalizedWeek.plan, normalizedWeek.phase, normalizedWeek.week_label, normalizedWeek.training_days, normalizedWeek.sessions, normalizedWeek.status, updatedAt, existingWeek?1:0, athleteName, weekStart, shiftIsoDate(weekStart,-6), shiftIsoDate(weekStart,6)),
+      env.DB.prepare("INSERT INTO training_week_audit (id, athlete_name, week_start, actor_email, action, changed_fields, previous_snapshot, new_snapshot, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0")
         .bind(crypto.randomUUID(), athleteName, weekStart, actorEmail, action, JSON.stringify(changedFields), existingWeek ? JSON.stringify(existingWeek) : null, JSON.stringify(normalizedWeek), updatedAt),
     ]);
+
+    if (saved?.meta?.changes === 0) {
+      const overlap = await env.DB.prepare("SELECT week_start FROM training_weeks WHERE athlete_name = ? AND week_start BETWEEN ? AND ? ORDER BY week_start LIMIT 1")
+        .bind(athleteName, shiftIsoDate(weekStart,-6), shiftIsoDate(weekStart,6)).first<{week_start:string}>();
+      return Response.json({ error: "overlapping_training_week", weekStart: overlap?.week_start }, { status: 409 });
+    }
 
     /* Salvar um rascunho não publica. Lançar a semana libera para o aluno e
        inicia a integração que ele escolheu, no mesmo fluxo do treinador. */
@@ -2270,12 +2290,12 @@ async function trainingWeeksApi(request: Request, env: Env): Promise<Response> {
   return new Response("Method not allowed", { status: 405 });
 }
 
-/** Libera e publica somente os treinos completos da semana vigente na segunda-feira. */
+/** Libera e publica somente os treinos completos da semana que começa hoje. */
 async function liberarSemanaVigenteAutomaticamente(env: Env, scheduledTime: number): Promise<void> {
   await garanteEsquema(env);
   await ensureTables(env, schema.trainingWeeks, schema.trainingWeekAudit, schema.trainingWeekPublications);
 
-  const weekStart = weekStartOf(scheduledTime);
+  const weekStart = dateInSaoPaulo(scheduledTime);
   const semanas = await env.DB.prepare(`SELECT athlete_name,week_start,plan,phase,week_label,training_days,sessions,status,updated_at
     FROM training_weeks WHERE week_start = ? AND status IN ('Rascunho','Liberada') ORDER BY athlete_name`).bind(weekStart).all();
   const request = new Request("https://zonasapp.cloudfapp.workers.dev/api/training-weeks");
@@ -2314,7 +2334,7 @@ async function liberarSemanaVigenteAutomaticamente(env: Env, scheduledTime: numb
         await env.DB.prepare(`INSERT INTO training_week_audit
           (id,athlete_name,week_start,actor_email,action,changed_fields,previous_snapshot,new_snapshot,created_at)
           VALUES (?,?,?,?,?,?,?,?,?)`)
-          .bind(crypto.randomUUID(), athleteName, weekStart, "sistema@zonasapp.local", "Semana liberada automaticamente na segunda-feira", JSON.stringify(["status"]), previousSnapshot, nextSnapshot, now).run();
+          .bind(crypto.randomUUID(), athleteName, weekStart, "sistema@zonasapp.local", "Semana liberada automaticamente no dia de início", JSON.stringify(["status"]), previousSnapshot, nextSnapshot, now).run();
         resumo.released += 1;
       }
 
@@ -2597,12 +2617,18 @@ function executionWithResult(row: unknown) {
   const result=parseActivityResult(execution.activity_result);
   let savedSteps:unknown=[];
   try {savedSteps=object(object(JSON.parse(String(planned_sessions??"{}")))[String(execution.workout_day)]).steps;} catch { /* plano histórico indisponível */ }
-  const stages=result?.stages.length?result.stages:expandStages(savedSteps);
-  const summary=result?.summary??{durationSeconds:Number(execution.actual_minutes)*60||undefined,distanceMeters:Number(execution.actual_km)*1000||undefined};
+  const planned=expandStages(savedSteps);
+  const stages=result?.stages.length?result.stages.map((stage,index)=>{
+    const saved=planned[index];
+    if(result.workoutMatch==='workout-id'||Number(result.mappingVersion)>=5||!saved?.zone||planned.length!==result.stages.length||saved.label!==stage.label||saved.seconds!==stage.seconds||saved.meters!==stage.meters)return stage;
+    if(stage.zone&&stage.zone.toLowerCase()!==saved.zone.toLowerCase())return stage;
+    return {...stage,zone:stage.zone??saved.zone,paceFastSeconds:stage.paceFastSeconds??saved.paceFastSeconds,paceSlowSeconds:stage.paceSlowSeconds??saved.paceSlowSeconds};
+  }):planned;
+  const summary={durationSeconds:Number(execution.actual_minutes)*60||undefined,distanceMeters:Number(execution.actual_km)*1000||undefined,paceSeconds:Number(execution.average_pace_seconds)||undefined,...result?.summary};
   const analysis=execution.status!=="Não realizado"?calculateWorkoutAccuracy(stages,summary,{plannedMinutes:Number(execution.planned_minutes)||null,plannedKm:Number(execution.planned_km)||null}):null;
   const mapped=stages.filter(stage=>"metrics" in stage&&stage.metrics).length;
   const accuracy_note=analysis?`${analysis.note} Etapas identificadas: ${mapped} de ${stages.length}.`:null;
-  return { ...execution, ...(analysis?{correct_percentage:analysis.correct,wrong_percentage:analysis.wrong,classification:analysis.classification,accuracy_precision:analysis.precision}:{}), accuracy_note, activity_result: result };
+  return { ...execution, ...(analysis?{correct_percentage:analysis.correct,wrong_percentage:analysis.wrong,classification:analysis.classification,accuracy_precision:analysis.precision}:{}), accuracy_note, activity_result: result?{...result,stages:result.stages.length?stages:result.stages}:null };
 }
 
 async function studentWorkoutExecutionsApi(request: Request, env: Env, athleteName: string): Promise<Response> {
@@ -2682,9 +2708,10 @@ async function studentWorkoutExecutionsApi(request: Request, env: Env, athleteNa
   const prior = externalId ? await env.DB.prepare("SELECT * FROM workout_executions WHERE athlete_name=? AND source=? AND external_activity_id=? LIMIT 1")
     .bind(athleteName, source, externalId).first() as { id?: string } | null : null;
   if (prior && !Number(input.actualMinutes) && !Number(input.actualKm) && !note) {
-    const saved = object(prior);
-    return Response.json({ ...saved, ...executionWithResult(prior), status: "Concluído", correct: executionWithResult(prior).correct_percentage, wrong: executionWithResult(prior).wrong_percentage,
-      measured: saved.classification !== "Concluído sem medição", fromIntegration: true,
+    const execution = executionWithResult({...prior,planned_sessions:week.sessions});
+    const saved = object(execution);
+    return Response.json({ ...execution, status: "Concluído", correct: saved.correct_percentage, wrong: saved.wrong_percentage,
+      measured: saved.accuracy_precision !== "none", precision:saved.accuracy_precision, fromIntegration: true,
       actualMinutes: saved.actual_minutes, actualKm: saved.actual_km, averageHeartRate: saved.average_heart_rate,
       averagePaceSeconds: saved.average_pace_seconds, createdAt: saved.created_at });
   }
@@ -3243,7 +3270,7 @@ function runningSport(sport: string): boolean {
 async function matchImportedWorkout(env: Env, athleteName: string, provider: ProviderId, raw: Record<string, unknown>, startedAt: number, sport: string): Promise<MatchedWorkout | null> {
   if (!runningSport(sport)) return null;
   await ensureTables(env, schema.trainingWeeks, schema.trainingWeekPublications);
-  let weekStart = weekStartOf(startedAt); let day = workoutDayOf(startedAt);
+  let weekStart = ""; let day = workoutDayOf(startedAt);
   let snapshot: unknown = null;
   let match: ActivityResult["workoutMatch"] = "date";
   const workoutId = provider === "garmin" ? remoteWorkoutId(raw) : null;
@@ -3268,7 +3295,10 @@ async function matchImportedWorkout(env: Env, athleteName: string, provider: Pro
     // ter sido executado na mesma data.
     if (!found) return null;
   }
-  const week = await env.DB.prepare("SELECT sessions FROM training_weeks WHERE athlete_name=? AND week_start=? AND status='Liberada' LIMIT 1").bind(athleteName, weekStart).first() as { sessions?: string } | null;
+  const week = weekStart
+    ? await env.DB.prepare("SELECT sessions FROM training_weeks WHERE athlete_name=? AND week_start=? AND status='Liberada' LIMIT 1").bind(athleteName, weekStart).first<{sessions:string}>()
+    : await releasedWeekOn(env, athleteName, dateInSaoPaulo(startedAt));
+  if (week && "week_start" in week) weekStart = String(week.week_start);
   if (!week?.sessions) return null;
   let session: Record<string, unknown>;
   try { session = object(object(JSON.parse(week.sessions))[day]); } catch { return null; }
@@ -3516,16 +3546,17 @@ async function importarAtividadesGarmin(env: Env, athleteName: string, dias = 30
 
 async function refreshPendingPaces(env:Env){
   await ensureTables(env,schema.paceRefreshJobs);
-  const week=weekStartOf(Date.now());
-  const pending=await env.DB.prepare("SELECT j.id,j.athlete_name,j.requested_at,w.training_days,w.sessions FROM pace_refresh_jobs j JOIN training_weeks w ON w.athlete_name=j.athlete_name AND w.week_start=j.week_start JOIN athletes a ON a.name=j.athlete_name JOIN external_integrations i ON i.athlete_name=a.name AND i.provider='Garmin' LEFT JOIN athlete_profiles profile ON profile.athlete_name=a.name WHERE j.week_start=? AND j.lease_until<? AND w.status='Liberada' AND a.archived_at IS NULL AND i.status='Conectado' AND COALESCE(NULLIF(profile.integration,''),a.integration)='Garmin' ORDER BY j.requested_at LIMIT 1").bind(week,Date.now()).all();
-  for(const row of pending.results as Array<{id:string;athlete_name:string;requested_at:number;training_days:string;sessions:string}>){
+  const today=dateInSaoPaulo(Date.now());
+  const pending=await env.DB.prepare("SELECT j.id,j.athlete_name,j.requested_at,j.week_start,w.training_days,w.sessions FROM pace_refresh_jobs j JOIN training_weeks w ON w.athlete_name=j.athlete_name AND w.week_start=j.week_start JOIN athletes a ON a.name=j.athlete_name JOIN external_integrations i ON i.athlete_name=a.name AND i.provider='Garmin' LEFT JOIN athlete_profiles profile ON profile.athlete_name=a.name WHERE j.week_start BETWEEN ? AND ? AND j.lease_until<? AND w.status='Liberada' AND a.archived_at IS NULL AND i.status='Conectado' AND COALESCE(NULLIF(profile.integration,''),a.integration)='Garmin' ORDER BY j.requested_at LIMIT 1").bind(shiftIsoDate(today,-6),today,Date.now()).all();
+  for(const row of pending.results as Array<{id:string;athlete_name:string;requested_at:number;week_start:string;training_days:string;sessions:string}>){
     const claimed=await env.DB.prepare("UPDATE pace_refresh_jobs SET lease_until=? WHERE id=? AND requested_at=? AND lease_until<?").bind(Date.now()+10*60_000,row.id,row.requested_at,Date.now()).run();
     if(!claimed.meta.changes)continue;
     try{
-      const today=DIAS_DA_SEMANA.indexOf(workoutDayOf(Date.now()));
+      const labels=weekDaysFrom(row.week_start);
+      const currentDay=labels.indexOf(workoutDayOf(Date.now()));
       const sessions=object(JSON.parse(row.sessions));
-      const days=diasDeTreino(JSON.parse(row.training_days)).filter(day=>DIAS_DA_SEMANA.indexOf(day)>=today&&!object(sessions[day]).removed);
-      const result=days.length?await publicarSemanaGarmin(env,new Request('https://zonasapp.cloudfapp.workers.dev/api/integrations'),row.athlete_name,week,days):{status:'sent'};
+      const days=diasDeTreino(JSON.parse(row.training_days)).filter(day=>labels.indexOf(day)>=currentDay&&!object(sessions[day]).removed);
+      const result=days.length?await publicarSemanaGarmin(env,new Request('https://zonasapp.cloudfapp.workers.dev/api/integrations'),row.athlete_name,row.week_start,days):{status:'sent'};
       if(result.status==='sent')await env.DB.prepare("DELETE FROM pace_refresh_jobs WHERE id=? AND requested_at=?").bind(row.id,row.requested_at).run();
     }catch(error){await recordApplicationError(env,new Request('https://zonasapp.cloudfapp.workers.dev/api/integrations'),'atualização de ritmos Garmin','pace_refresh_failed',502,error instanceof Error?error:new Error(String(error)));}
   }
@@ -3770,12 +3801,14 @@ async function treinoResolvido(
           seconds: Number.isFinite(Number(bruta.effortSeconds)) ? Number(bruta.effortSeconds) : Number.isFinite(Number(bruta.effortMinutes)) ? Math.round(Number(bruta.effortMinutes) * 60) : null,
           meters: Number.isFinite(Number(bruta.effortMeters)) ? Number(bruta.effortMeters) : null,
           activity: bruta.effortActivity === "walk" ? "walk" : "run",
+          zone: bruta.effortZone,
           target: alvo(bruta.effortZone),
         },
         recovery: {
           seconds: Number.isFinite(Number(bruta.recoverySeconds)) ? Number(bruta.recoverySeconds) : Number.isFinite(Number(bruta.recoveryMinutes)) ? Math.round(Number(bruta.recoveryMinutes) * 60) : null,
           meters: Number.isFinite(Number(bruta.recoveryMeters)) ? Number(bruta.recoveryMeters) : null,
           activity: bruta.recoveryActivity === "walk" ? "walk" : "run",
+          zone: bruta.recoveryZone,
           target: alvo(bruta.recoveryZone),
         },
       });
@@ -3787,6 +3820,7 @@ async function treinoResolvido(
       seconds: Number.isFinite(Number(bruta?.seconds)) ? Number(bruta?.seconds) : Number.isFinite(Number(bruta?.minutes)) ? Math.round(Number(bruta?.minutes) * 60) : null,
       meters: Number.isFinite(Number(bruta?.meters ?? bruta?.distanceMeters)) ? Number(bruta?.meters ?? bruta?.distanceMeters) : null,
       activity: bruta?.activity === "walk" ? "walk" : "run",
+      zone: bruta?.zone,
       target: alvo(bruta?.zone),
     });
   }
@@ -3832,11 +3866,15 @@ async function deviceWorkoutApi(request: Request, env: Env): Promise<Response> {
      dia. Uma conta só para "que dia é hoje no planejamento": duas divergiriam no
      primeiro fuso ou virada de semana. */
   const agora = Date.now();
-  const hoje = { key: workoutDayOf(agora), weekStart: weekStartOf(agora), iso: dateInSaoPaulo(agora) };
+  const iso = dateInSaoPaulo(agora);
+  const key = workoutDayOf(agora);
+  const week = await releasedWeekOn(env, atleta, iso);
+  if (!week) return Response.json({ athlete: atleta, day: key, workout: null, reason: "week_not_released" });
+  const hoje = { key, weekStart: week.week_start, iso };
 
   const publication = await env.DB.prepare("SELECT status FROM training_week_publications WHERE athlete_name = ? AND week_start = ? AND provider = ? LIMIT 1")
     .bind(atleta, hoje.weekStart, PROVIDERS.zepp.id).first() as { status?: string } | null;
-  const resolvido = await treinoResolvido(env, atleta, hoje.weekStart, hoje.key, !publication);
+  const resolvido = await treinoResolvido(env, atleta, hoje.weekStart, hoje.key);
   if (publication && publication.status !== "published") {
     return Response.json({ athlete: atleta, day: hoje.key, workout: null, reason: "week_not_published" });
   }
@@ -3939,19 +3977,19 @@ async function publicarSemanaGarmin(env: Env, request: Request, atleta: string, 
     return { provider: PROVIDERS.garmin.id, status, message: "A sessão Garmin expirou ou não pôde ser renovada. Reconecte e tente novamente." };
   }
 
-  const inicio = new Date(`${weekStart}T12:00:00Z`);
+  const calendarDays = weekDaysFrom(weekStart);
   let enviados = 0;
   const problemas: string[] = [];
   let remoto: Record<string, { workoutId: number; fingerprint: string; steps?: unknown }> = {};
   try { remoto = JSON.parse(String(existente?.remote_workouts ?? "{}")) as typeof remoto; } catch { remoto = {}; }
 
   for (const dia of dias) {
-    const indice = DIAS_DA_SEMANA.indexOf(dia);
+    const indice = calendarDays.indexOf(dia);
     const resolvido = await treinoResolvido(env, atleta, weekStart, dia, false);
     if (!resolvido.treino) { problemas.push(`${dia}: treino não encontrado na semana salva`); continue; }
     if(resolvido.missingZones?.length){problemas.push(`${dia}: faltam faixas para ${resolvido.missingZones.join(", ")}. Defina zonas padrão do professor ou aprove as zonas individuais.`);continue;}
 
-    const data = new Date(inicio.getTime() + indice * 86400000).toISOString().slice(0, 10);
+    const data = shiftIsoDate(weekStart, indice);
     const traduzido = treinoParaGarmin(resolvido.treino as never, `${resolvido.treino.title} · ${dia}`);
     const fingerprint = JSON.stringify(traduzido);
     const anterior = remoto[dia];
@@ -4343,7 +4381,7 @@ async function devOverviewApi(request: Request, env: Env): Promise<Response> {
  * sendo a conta de manutenção, e é o e-mail dela que vai para a auditoria.
  */
 async function equipeApi(request: Request, env: Env): Promise<Response> {
-  await ensureTables(env, schema.userAccounts, schema.userSessions, schema.athletes);
+  await ensureTables(env, schema.userAccounts, schema.userSessions, schema.athletes, schema.customPlans);
   await atribuiAlunosSemDono(env);
 
   const quemPede = resolvedIdentities.get(request) ?? null;
@@ -4431,13 +4469,14 @@ async function equipeApi(request: Request, env: Env): Promise<Response> {
        proprietário poderia entrar na área de outro proprietário informando o
        e-mail direto, sem passar pela lista — subir na hierarquia por um campo
        de formulário. */
-    const alvo = await env.DB.prepare(`SELECT id, email, name FROM user_accounts WHERE email = ? AND role IN (${marcadores}) LIMIT 1`)
+    const alvo = await env.DB.prepare(`SELECT id, email, name FROM user_accounts WHERE email = ? AND role IN (${marcadores}) AND status = 'Ativo' LIMIT 1`)
       .bind(email, ...papeisVisiveis).first() as { id?: string; email?: string; name?: string } | null;
     if (!alvo?.id) return Response.json({ error: "coach_not_found" }, { status: 404 });
     if (alvo.email === quemPede?.email) return Response.json({ error: "cannot_visit_self" }, { status: 400 });
-    await setImpersonation(env.DB, token, alvo.id);
-    // Visitar a área de outra pessoa é um ato que precisa deixar rastro.
-    await registraNaSeguranca(env, request, quemPede?.role === "owner" ? "Proprietário conferiu um treinador" : "Manutenção visitou um treinador", `Área de ${alvo.email}`, "/api/equipe");
+    if ((quemPede?.role === "dev" || quemPede?.role === "owner") && quemPede.visitandoEmail !== alvo.email) {
+      await setImpersonation(env.DB, token, alvo.id);
+      await registraNaSeguranca(env, request, quemPede.role === "owner" ? "Proprietário conferiu um treinador" : "Manutenção visitou um treinador", `Área de ${alvo.email}`, "/api/equipe");
+    }
     return Response.json({ visitando: { email: alvo.email, name: alvo.name, userId: alvo.id } });
   }
 
@@ -4805,14 +4844,8 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
     if (url.pathname.startsWith("/api/auth/")) {
       try {
         await ensureTables(env, schema.userAccounts, schema.userSessions);
-        const coachAccount = await ensureCoachAccount(env.DB, coachEmailOf(env), env.COACH_INITIAL_PASSWORD);
+        await ensureCoachAccount(env.DB, coachEmailOf(env), env.COACH_INITIAL_PASSWORD);
         await ensureDevAccount(env.DB, env.DEV_LOGIN, env.DEV_INITIAL_PASSWORD);
-        if (coachAccount === "not_configured") {
-          return Response.json({
-            error: "coach_account_not_configured",
-            message: "Defina COACH_EMAIL e COACH_INITIAL_PASSWORD no ambiente para criar a conta do treinador.",
-          }, { status: 503 });
-        }
         const invalid = await validateApiEnvelope(request, env, url); if (invalid) return invalid;
         if (url.pathname === "/api/auth/login") {
           const limited = await enforceAuthThrottle(request, url, env); if (limited) return limited;

@@ -4,7 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import * as schema from '../db/schema.ts';
 import { tableSql } from '../db/sql.ts';
-import { weekStartOf, workoutDayOf } from '../worker/integrations.ts';
+import { dateInSaoPaulo, weekStartOf, workoutDayOf } from '../worker/integrations.ts';
+import { shiftIsoDate, weekDaysFrom } from '../shared/schedule-days.ts';
 import { readEditorSteps, saveEditorSteps, moveEditorStep } from '../shared/workout-editor.ts';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -42,6 +43,82 @@ async function fixture(provider='Garmin'){
  return{sqlite,worker,env,ctx,pending,insert,request};
 }
 async function encrypt(value){const key=await crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',new TextEncoder().encode(encryptionKey)),{name:'AES-GCM'},false,['encrypt']);const iv=crypto.getRandomValues(new Uint8Array(12));const bytes=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(value));return`${Buffer.from(iv).toString('base64')}.${Buffer.from(bytes).toString('base64')}`}
+
+test('maintenance signs in and can reopen an authorized trainer area immediately',async()=>{
+ const f=await fixture();
+ try{
+  delete f.env.COACH_EMAIL;
+  f.env.DEV_LOGIN='maintenance-test';
+  f.env.DEV_INITIAL_PASSWORD='Local-only-password-42';
+  const login=await f.request('/api/auth/login','POST',{email:f.env.DEV_LOGIN,password:f.env.DEV_INITIAL_PASSWORD});
+  assert.equal(login.status,200);
+  const devToken=login.headers.get('set-cookie').match(/zonas_session=([^;]+)/)[1];
+  const path='/api/dev/coaches';
+  const target={action:'visit',email:'coach@exemplo.test'};
+  assert.ok((await(await f.request(path,'GET',null,devToken)).json()).coaches.some(coach=>coach.email===target.email));
+  for(const action of [target,{action:'stop'},target,target]){
+   const response=await f.request(path,'POST',action,devToken);
+   assert.equal(response.status,200);
+   assert.equal((await response.json()).visitando?.email,action.action==='visit'?target.email:undefined);
+  }
+  assert.deepEqual((await(await f.request('/api/athletes','GET',null,devToken)).json()).athletes.map(athlete=>athlete.name),['Aluno Teste']);
+ }finally{f.sqlite.close()}
+});
+
+test('a week starting Wednesday survives release, keeps chronological Garmin dates, and rejects an overlapping week',async()=>{
+ const f=await fixture(),coach='c'.repeat(64),start='2099-01-07',now=Date.now();
+ const weekdays=weekDaysFrom(start),first=weekdays[0],last=weekdays[6];
+ const draft={athleteName:'Aluno Teste',weekStart:start,plan:'Plano',phase:'Base',weekLabel:'2',trainingDays:[first,last],sessions:{[first]:plan,[last]:plan},status:'Rascunho'};
+ const original=globalThis.fetch,schedule=[];
+ globalThis.fetch=async(url,options)=>{
+  if(String(url).endsWith('/workout-service/workout'))return Response.json({workoutId:321});
+  if(String(url).includes('/workout-service/schedule/'))schedule.push(JSON.parse(options.body).date);
+  return Response.json({});
+ };
+ try{
+  f.insert("INSERT INTO external_integrations (id,athlete_name,provider,scopes,access_token_encrypted,refresh_token_encrypted,expires_at,status,updated_at) VALUES ('integration','Aluno Teste','Garmin','',?,'',?,'Conectado',?)",await encrypt('test-mobile-token'),now+3600000,now);
+  let response=await f.request('/api/training-weeks','POST',draft,coach);
+  assert.equal(response.status,201);
+  response=await f.request('/api/training-weeks','POST',{...draft,weekStart:shiftIsoDate(start,3)},coach);
+  assert.equal(response.status,409);
+  assert.equal((await response.json()).weekStart,start);
+  await f.worker.scheduled({cron:'0 3 * * *',scheduledTime:Date.parse(start+'T03:00:00Z')},f.env,f.ctx);
+  await Promise.all(f.pending);
+  const preview=await(await f.request('/api/training-weeks?athlete=Aluno%20Teste&date='+shiftIsoDate(start,6),'GET',null,coach)).json();
+  assert.equal(preview.week.status,'Liberada');
+  assert.equal(preview.week.week_start,start);
+  assert.deepEqual(schedule,[start,shiftIsoDate(start,6)]);
+ }finally{globalThis.fetch=original;f.sqlite.close()}
+});
+
+test('a Z2 without a pace never earns 100% by volume and old results are corrected on read',async()=>{
+ const f=await fixture('Amazfit / Zepp'),token='a'.repeat(48),now=Date.now()-5000;
+ const start=shiftIsoDate(dateInSaoPaulo(now),-1),weekday=workoutDayOf(now);
+ const workout={...plan,durationMinutes:2,steps:[{kind:'simple',label:'Rodagem',seconds:120,zone:'Z2'}]};
+ const read=async()=> (await(await f.request('/api/student/workout-executions?days=30')).json()).executions[0];
+ try{
+  f.insert('UPDATE training_weeks SET week_start=?,training_days=?,sessions=?',start,JSON.stringify([weekday]),JSON.stringify({[weekday]:workout}));
+  f.insert("INSERT INTO device_ingest_tokens (token_hash,athlete_name,provider,created_at) VALUES (?,'Aluno Teste','zepp',?)",hash(token),now);
+  const response=await f.request('/api/ingest/device','POST',{workouts:[{trackid:'zone-pending',start_time:Math.floor(now/1000),type:'run',dis:400,run_time:120,step_metrics:[{stepIndex:0,durationSeconds:120,distanceMeters:400}]}]},undefined,{'x-zonas-ingest-token':token});
+  assert.equal(response.status,200);
+  const item=await read();
+  assert.equal(item.week_start,start);
+  assert.equal(item.activity_result.stages[0].zone,'Z2');
+  assert.equal(item.accuracy_precision,'none');
+  assert.equal(item.correct_percentage,0);
+  const old=item.activity_result;
+  old.mappingVersion=4;
+  old.stages[0].zone=null;
+  f.insert('UPDATE workout_executions SET correct_percentage=100,wrong_percentage=0,activity_result=?',JSON.stringify(old));
+  assert.equal((await read()).accuracy_precision,'none');
+  workout.steps[0].pace='7:00–6:30/km';
+  f.insert('UPDATE training_weeks SET sessions=?',JSON.stringify({[weekday]:workout}));
+  const recovered=await read();
+  assert.equal(recovered.accuracy_precision,'averages');
+  assert.equal(recovered.correct_percentage,0);
+  assert.equal(recovered.wrong_percentage,100);
+ }finally{f.sqlite.close()}
+});
 
 test('student can register several races, read all of them and keep records isolated from other portfolios',async()=>{
  const f=await fixture();

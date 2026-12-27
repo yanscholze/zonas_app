@@ -15,7 +15,7 @@ test('browser verifies race reviews, manually launched workouts and workout repl
  const dir=await mkdtemp(join(tmpdir(),'zonas-races-chat-'));
  const script=`
  import {useState} from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
- import {api,describeError} from './app/api-client';import ZonasAppClient from './app/ZonasAppClient';import StudentRaceList from './app/StudentRaceList';import WorkoutChat from './app/WorkoutChat';
+ import {api,describeError} from './app/api-client';import ZonasAppClient from './app/ZonasAppClient';import StudentRaceList from './app/StudentRaceList';import WorkoutChat from './app/WorkoutChat';import DevDashboard from './app/DevDashboard';
  import {daysUntilRace,nextUpcomingRace,saoPauloDate} from './shared/races';
  let raceDataOnServer=[],messages=[{id:'legacy',author_role:'coach',body:'Controle o ritmo no início.',created_at:1000}],calls=[],failRace=false,failMessage=false,duplicateAck=false,failCard=false,holdMessages=false,resolveOldMessages;
  let resolveOtherRaces,failRaceList=false;
@@ -24,6 +24,11 @@ test('browser verifies race reviews, manually launched workouts and workout repl
  const avise=()=>{};
  window.fetch=async(path,options={})=>{
   calls.push({path,options});
+  if(path==='/api/dev/overview')return Response.json({error:'database_unavailable'},{status:503});
+  if(path==='/api/dev/coaches'){
+   const {email,name}=coach;
+   return options.method==='POST'?Response.json({visitando:{email,name,userId:'coach'}}):Response.json({coaches:[{id:'coach',email,name,alunos_ativos:2,status:'Ativo'}],visitando:null});
+  }
   if(path==='/api/athletes')return Response.json({athletes});
   if(path.startsWith('/api/training-weeks?'))return Response.json({weeks:[],week:null});
   if(path==='/api/training-weeks'&&options.method==='POST')return Response.json({updatedAt:1000,providers:[{provider:'garmin',status:'sent',message:'Treino enviado'}]},{status:201});
@@ -112,6 +117,10 @@ test('browser verifies race reviews, manually launched workouts and workout repl
   check(calls.some(call=>call.path.includes('athlete=Aluno%20Teste')),'cards scoped to selected athlete');
   check(cards.every(card=>card.scrollWidth<=card.clientWidth+1),'race cards fit mobile viewport');
   stage='launch a manually structured week';
+  const datePicker=document.querySelector('.week-navigator input[type=date]');
+  await set(datePicker,'2099-01-07');
+  await until(()=>document.querySelector('.weekly-planner > .week article header small')?.textContent==='QUA');
+  check([...document.querySelectorAll('.weekly-planner > .week article header small')].map(day=>day.textContent).join(',')==='QUA,QUI,SEX,SÁB,DOM,SEG,TER','the selected Wednesday starts seven chronological days');
   await click(document.querySelector('.planner-actions .gold'));
   await click(button('Fartlek'));
   await click(document.querySelector('.workout-drawer footer .gold'));
@@ -121,7 +130,7 @@ test('browser verifies race reviews, manually launched workouts and workout repl
   await click(button('Liberar para o aluno →'));
   const launch=calls.find(call=>call.path==='/api/training-weeks'&&call.options.method==='POST');
   const launchedWeek=JSON.parse(launch.options.body);
-  check(launchedWeek.status==='Liberada'&&launchedWeek.sessions.TER.steps[1].recoveryZone==='Z2','a complete manual Fartlek launches with the prescribed recovery');
+  check(launchedWeek.status==='Liberada'&&launchedWeek.weekStart==='2099-01-07'&&launchedWeek.sessions.QUA.steps[1].recoveryZone==='Z2','the Fartlek launches on the exact chosen date');
   await until(()=>button('Trancar semana'));
   stage='switch athlete and reload race cards';
   const selector=document.querySelector('.athlete-week-head select');
@@ -167,6 +176,14 @@ test('browser verifies race reviews, manually launched workouts and workout repl
   check(document.querySelector('.workout-chat-messages').textContent.includes('Consegui controlar o início.'),'coach sees student replies');
   const before=calls.length;mount(<WorkoutChat key="preview" executionId="execution-1" student enabled={false} initiallyOpen/>);await wait();
   check(!document.querySelector('.workout-chat form')&&document.body.textContent.includes('Entre na conta do aluno'),'preview does not send as student');check(calls.length===before,'preview makes no chat request');
+  stage='maintenance opens a trainer when diagnostics fail';
+  let visited;
+  mount(<DevDashboard session={{...coach,role:'dev'}} onExit={target=>{visited=target}}/>);
+  await until(()=>button('Entrar nesta área'));
+  await click(button('Escolher treinador →'));
+  check(!visited,'the shortcut waits for a selected trainer');
+  await click(button('Entrar nesta área'));
+  await until(()=>visited?.email===coach.email);
   document.getElementById('results').textContent=JSON.stringify({passed:true});
  }catch(error){document.getElementById('results').textContent=JSON.stringify({passed:false,stage,error:String(error)})}})();
  `;

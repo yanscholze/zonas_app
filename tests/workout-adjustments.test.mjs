@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {calculateWorkoutAccuracy,rangeAccuracy} from '../shared/workout-accuracy.ts';
-import {relocateWorkout,scheduledDays} from '../shared/schedule-days.ts';
+import {relocateWorkout,scheduledDays,weekDaysFrom,orderTrainingDays} from '../shared/schedule-days.ts';
 import {paceSegments,measuredPaceEvidence} from '../shared/pace-adherence.ts';
 const base={index:0,label:'Corrida',activity:'run',intensity:'active',zone:'Z2',seconds:1200,meters:null,paceFastSeconds:300,paceSlowSeconds:360};
 test('all paces inside the prescribed band earn full credit without penalizing estimated distance',()=>{
@@ -55,4 +55,20 @@ test('moving a preferred-day workout to any day survives saving and preserves th
  assert.equal(moved.DOM,workout);assert.equal(moved.TER.removed,true);assert.deepEqual(preferred,['TER','QUI']);
  const swapped=relocateWorkout(moved,'DOM','QUI',removed);assert.equal(swapped.QUI,workout);assert.equal(swapped.DOM,other);
  assert.deepEqual(scheduledDays(preferred,JSON.parse(JSON.stringify(swapped))),['QUI','DOM']);
+});
+
+test('the training sequence follows the chosen start date across calendar weeks',()=>{
+ const start='2026-12-30';
+ const calendar=['QUA','QUI','SEX','SÁB','DOM','SEG','TER'];
+ assert.deepEqual(weekDaysFrom(start),calendar);
+ const preferred=orderTrainingDays(['dom','Sab','SEG','QUA'],start);
+ assert.deepEqual(preferred,['QUA','SÁB','DOM','SEG']);
+ assert.deepEqual(scheduledDays(preferred,{QUA:{removed:true},TER:{}},calendar),['SÁB','DOM','SEG','TER']);
+});
+
+test('a heart-rate sample alone does not become a fully covered pace or volume stage',()=>{
+ const libre={...base,zone:null,paceFastSeconds:null,paceSlowSeconds:null,seconds:600};
+ const onlyHeartRate={...libre,metrics:{averageHeartRate:140}};
+ const timed={...libre,index:1,metrics:{durationSeconds:600}};
+ assert.equal(calculateWorkoutAccuracy([onlyHeartRate,timed],{durationSeconds:1200}).correct,50);
 });

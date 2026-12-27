@@ -121,7 +121,7 @@ function ErroAberto({ erro, fechar }: { erro: Erro; fechar: () => void }) {
   </div>;
 }
 
-export default function DevDashboard({ session, onExit }: { session: Session; onExit: (visitando: Visita) => void }) {
+export default function DevDashboard({ session, onExit }: { session: Session; onExit: (visitando: NonNullable<Visita>) => void }) {
   const [treinadores, setTreinadores] = useState<Treinador[]>([]);
   const [visitando, setVisitando] = useState<Visita>(null);
   const [semDono, setSemDono] = useState(0);
@@ -135,31 +135,37 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
   const [erro, setErro] = useState("");
   const [aba, setAba] = useState<"resumo" | "contas" | "erros" | "seguranca" | "banco">("resumo");
   const [atualizando, setAtualizando] = useState(false);
+  const [abrindo, setAbrindo] = useState("");
+  const [erroAreas, setErroAreas] = useState("");
 
   const carregar = useCallback(async () => {
     setAtualizando(true);
-    try {
-      const [diagnostico, carteiras] = await Promise.all([
-        api.get<Diagnostico>("/api/dev/overview"),
-        api.get<{ coaches: Treinador[]; visitando: Visita; alunosSemDono: number }>("/api/dev/coaches"),
-      ]);
-      setDados(diagnostico);
-      setTreinadores(carteiras.coaches || []);
-      setVisitando(carteiras.visitando ?? null);
-      setSemDono(carteiras.alunosSemDono ?? 0);
-      setErro("");
-    }
-    catch (e) { setErro(describeError(e, "Não foi possível carregar o diagnóstico.")); }
-    finally { setAtualizando(false); }
+    await Promise.all([
+      api.get<Diagnostico>("/api/dev/overview").then(diagnostico=>{
+        setDados(diagnostico);
+        setErro("");
+      }).catch(error=>setErro(describeError(error, "Não foi possível carregar o diagnóstico."))),
+      api.get<{ coaches: Treinador[]; visitando: Visita; alunosSemDono: number }>("/api/dev/coaches").then(carteiras=>{
+        setTreinadores(carteiras.coaches || []);
+        setVisitando(carteiras.visitando ?? null);
+        setSemDono(carteiras.alunosSemDono ?? 0);
+        setErroAreas("");
+      }).catch(error=>setErroAreas(describeError(error, "Não foi possível carregar as áreas dos treinadores."))),
+    ]);
+    setAtualizando(false);
   }, []);
 
   /** Entrar na área de um treinador: o recorte dos dados é decidido no servidor. */
   const visitar = async (email: string) => {
+    if (abrindo) return;
+    setAbrindo(email);
+    setErroAreas("");
     try {
       const r = await api.post<{ visitando: Visita }>("/api/dev/coaches", { action: "visit", email });
-      setVisitando(r.visitando ?? null);
-      onExit(r.visitando ?? null);
-    } catch (e) { setErro(describeError(e, "Não foi possível abrir a área deste treinador.")); }
+      if (!r.visitando) throw new Error("coach_not_found");
+      onExit(r.visitando);
+    } catch (e) { setErroAreas(describeError(e, "Não foi possível abrir a área deste treinador.")); }
+    finally { setAbrindo(""); }
   };
 
   /**
@@ -224,7 +230,7 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
           <button onClick={() => void carregar()} disabled={atualizando}>
             {atualizando ? "Atualizando…" : "↻ Atualizar"}
           </button>
-          <button onClick={() => onExit(visitando)}>Ir para o painel do treinador →</button>
+          <button disabled={Boolean(abrindo)} onClick={() => visitando ? void visitar(visitando.email) : setAba("resumo")}>{visitando ? "Ir para o painel do treinador →" : "Escolher treinador →"}</button>
           <button className="dev-signout" onClick={() => void signOut()}>Sair</button>
         </div>
       </header>
@@ -243,7 +249,7 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
         ))}
       </nav>
 
-      {!dados ? <p className="dev-loading">Carregando diagnóstico…</p> : <>
+      <>
         {aba === "resumo" && <>
           <section className="dev-panel dev-coaches">
             <h2>Áreas de treinador</h2>
@@ -254,8 +260,9 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
 
             {visitando && <div className="dev-visiting">
               Visitando <b>{visitando.name}</b>
-              <button onClick={() => onExit(visitando)}>Abrir a área →</button>
+              <button disabled={Boolean(abrindo)} onClick={() => void visitar(visitando.email)}>Abrir a área →</button>
             </div>}
+            {erroAreas && <p className="dev-error" role="alert">{erroAreas}</p>}
 
             <div className="dev-coach-grid">
               {treinadores.map(t => (
@@ -263,8 +270,8 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
                   <b>{t.name}</b>
                   <small>{t.email}</small>
                   <span>{t.alunos_ativos} aluno(s) ativo(s){t.status !== "Ativo" ? ` · ${t.status}` : ""}</span>
-                  <button onClick={() => void visitar(t.email)}>
-                    {visitando?.email === t.email ? "Abrir novamente" : "Entrar nesta área"}
+                  <button disabled={Boolean(abrindo) || t.status !== "Ativo"} onClick={() => void visitar(t.email)}>
+                    {abrindo === t.email ? "Abrindo…" : visitando?.email === t.email ? "Abrir novamente" : "Entrar nesta área"}
                   </button>
                 </article>
               ))}
@@ -290,7 +297,7 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
 
           {/* Cada número leva à tela onde ele é detalhado: um indicador que não
               abre nada obriga a procurar no menu o que já estava à vista. */}
-          <section className="dev-cards">
+          {dados && <><section className="dev-cards">
             <button className={semErros ? "ok" : "alerta"} onClick={() => setAba("erros")}>
               <small>ERROS · 24 H</small>
               <b>{saude?.errosUltimas24h}</b>
@@ -345,10 +352,10 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
                 <tr key={a.provider}><td>{a.provider}</td><td>{a.total}</td><td>{quando(a.ultima)}</td></tr>
               ))}</tbody>
             </table>
-          </section>}
+          </section>}</>}
         </>}
 
-        {aba === "erros" && <section className="dev-panel">
+        {dados && aba === "erros" && <section className="dev-panel">
           <h2>Erros da aplicação</h2>
           <p className="dev-hint">Registrados pelo Worker. Abra um erro para ver a mensagem e a pilha, com arquivo e linha. Nunca entra dado de aluno; de quem chamou fica só o papel. A tabela mostra as 80 ocorrências mais recentes; o cartão do resumo conta todas as últimas 24 horas.</p>
           {dados.erros.length === 0 ? <p className="dev-empty">Nenhum erro registrado.</p> : (
@@ -368,7 +375,7 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
           )}
         </section>}
 
-        {aba === "contas" && <>
+        {dados && aba === "contas" && <>
           <section className="dev-panel">
             <h2>Todas as contas</h2>
             <table className="dev-table">
@@ -412,7 +419,7 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
           </section>
         </>}
 
-        {aba === "seguranca" && <>
+        {dados && aba === "seguranca" && <>
           <section className="dev-panel">
             <h2>Eventos de segurança</h2>
             {dados.eventos.length === 0 ? <p className="dev-empty">Nenhum evento registrado.</p> : (
@@ -444,7 +451,7 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
           </section>
         </>}
 
-        {aba === "banco" && <section className="dev-panel">
+        {dados && aba === "banco" && <section className="dev-panel">
           <h2>Volume por tabela</h2>
           <p className="dev-hint">Um valor de −1 significa que a tabela ainda não existe nesta instalação.</p>
           <div className="dev-volumes">
@@ -457,8 +464,8 @@ export default function DevDashboard({ session, onExit }: { session: Session; on
           </div>
         </section>}
 
-        <footer className="dev-footer">Diagnóstico gerado em {quando(dados.generatedAt)}</footer>
-      </>}
+        {dados && <footer className="dev-footer">Diagnóstico gerado em {quando(dados.generatedAt)}</footer>}
+      </>
       <Assinatura />
       {erroAberto && <ErroAberto erro={erroAberto} fechar={() => setErroAberto(null)} />}
       <CentralDeAvisos />
