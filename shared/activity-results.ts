@@ -1,4 +1,4 @@
-import {paceSegments,measuredPaceEvidence,type PaceEvidence} from './pace-adherence.ts';
+import {commonPaceRange,paceSegments,measuredPaceEvidence,type PaceEvidence} from './pace-adherence.ts';
 /** Dados medidos ficam separados da associação ao plano. Ausência nunca vira zero. */
 export type Metrics = Partial<Record<string, number>>;
 export type PlannedStage = {
@@ -14,6 +14,7 @@ export type ActivityResult = {
   version: 1; activityId: string; provider: string; title: string; startedAt: number; importedAt: number;
   workoutId: string | null; workoutMatch: "workout-id" | "date" | "unmatched";
   complete: boolean; mappingVersion?: number; summary: Metrics; laps: ResultLap[];
+  workoutPaceEvidence?: PaceEvidence;
   stages: Array<PlannedStage & { metrics: Metrics | null; lapIndexes: number[]; paceEvidence?:PaceEvidence }>;
   charts?: ActivityChartSeries[];
   zones?: Array<{ label: string; seconds: number }>;
@@ -51,8 +52,8 @@ export function object(value: unknown): Record<string, unknown> {
 const FIELD_NAMES: Record<string, string[]> = {
   durationSeconds: ["durationSeconds", "duration", "run_time", "totalTimerTime", "total_timer_time"],
   elapsedSeconds: ["elapsedSeconds", "elapsedDuration", "totalElapsedTime"],
-  movingSeconds: ["movingSeconds", "movingDuration", "movingTime"],
-  distanceMeters: ["distanceMeters", "distance", "dis", "totalDistance"],
+  movingSeconds: ["movingSeconds", "movingDuration", "movingTime", "moving_time"],
+  distanceMeters: ["distanceMeters", "distance", "dis", "totalDistance", "totalDistanceMeters"],
   averageHeartRate: ["averageHeartRate", "averageHR", "avgHeartRate", "avg_heart_rate"],
   maxHeartRate: ["maxHeartRate", "maxHR", "max_heart_rate"], minHeartRate: ["minHeartRate", "minHR"],
   paceSeconds: ["paceSeconds", "averagePaceSeconds"],
@@ -346,13 +347,18 @@ export function buildActivityResult(input: {
     (input.workoutMatch === "workout-id" || hasMarkers) && laps.every((lap, index) => closeToPlan(lap, planned[index]));
   if (sequence) for (const lap of laps) if (lap.stageIndex === null) { lap.stageIndex = lap.index; lap.association = "sequence"; }
   const samples=paceSegments(raw.charts);
+  const summary=readMetrics(summaryRaw);
+  const workoutDuration=summary.durationSeconds||summary.movingSeconds;
+  const range=commonPaceRange(planned);
+  const workoutPaceEvidence=range&&workoutDuration&&laps.every(lap=>lap.stageIndex===null)
+    ? measuredPaceEvidence(samples,[{start:0,end:workoutDuration}],range.fast,range.slow):undefined;
   let clock=0;
   const windows=laps.map(lap=>{const start=clock;clock+=Number(lap.metrics.durationSeconds)||0;return {start,end:clock}});
   return {
     version: 1, provider: input.provider, activityId: input.activityId, startedAt: input.startedAt, importedAt: Date.now(),
     title: String(raw.activityName ?? raw.title ?? "Atividade concluída").slice(0, 160),
     workoutId: remoteWorkoutId(raw), workoutMatch: input.workoutMatch ?? "unmatched", complete: input.complete ?? true, mappingVersion: 5,
-    summary: readMetrics(summaryRaw), laps,
+    summary, laps, ...(workoutPaceEvidence?{workoutPaceEvidence}:{}),
     charts: input.provider === "Garmin" ? chartSeries(raw.charts) : [],
     zones: input.provider === "Garmin" ? connectZones(summaryRaw) : [],
     otherMetrics: extraSummaryMetrics(summaryRaw),

@@ -2612,6 +2612,9 @@ async function ensureWorkoutExecutions(env: Env) {
   });
 }
 
+const executionWithPlanColumns = `workout_executions.*, (SELECT sessions FROM training_weeks tw
+  WHERE tw.athlete_name=workout_executions.athlete_name AND tw.week_start=workout_executions.week_start LIMIT 1) AS planned_sessions`;
+
 function executionWithResult(row: unknown) {
   const {planned_sessions,...execution}=object(row);
   const result=parseActivityResult(execution.activity_result);
@@ -2624,8 +2627,11 @@ function executionWithResult(row: unknown) {
     if(stage.zone&&stage.zone.toLowerCase()!==saved.zone.toLowerCase())return stage;
     return {...stage,zone:stage.zone??saved.zone,paceFastSeconds:stage.paceFastSeconds??saved.paceFastSeconds,paceSlowSeconds:stage.paceSlowSeconds??saved.paceSlowSeconds};
   }):planned;
-  const summary={durationSeconds:Number(execution.actual_minutes)*60||undefined,distanceMeters:Number(execution.actual_km)*1000||undefined,paceSeconds:Number(execution.average_pace_seconds)||undefined,...result?.summary};
-  const analysis=execution.status!=="Não realizado"?calculateWorkoutAccuracy(stages,summary,{plannedMinutes:Number(execution.planned_minutes)||null,plannedKm:Number(execution.planned_km)||null}):null;
+  const summary={...result?.summary,
+    durationSeconds:result?.summary.durationSeconds||result?.summary.movingSeconds||Number(execution.actual_minutes)*60||undefined,
+    distanceMeters:result?.summary.distanceMeters||Number(execution.actual_km)*1000||undefined,
+    paceSeconds:result?.summary.paceSeconds||Number(execution.average_pace_seconds)||undefined};
+  const analysis=execution.status!=="Não realizado"?calculateWorkoutAccuracy(stages,summary,{plannedMinutes:Number(execution.planned_minutes)||null,plannedKm:Number(execution.planned_km)||null},result?.workoutPaceEvidence):null;
   const mapped=stages.filter(stage=>"metrics" in stage&&stage.metrics).length;
   const accuracy_note=analysis?`${analysis.note} Etapas identificadas: ${mapped} de ${stages.length}.`:null;
   return { ...execution, ...(analysis?{correct_percentage:analysis.correct,wrong_percentage:analysis.wrong,classification:analysis.classification,accuracy_precision:analysis.precision}:{}), accuracy_note, activity_result: result?{...result,stages:result.stages.length?stages:result.stages}:null };
@@ -2638,7 +2644,7 @@ async function studentWorkoutExecutionsApi(request: Request, env: Env, athleteNa
     const dias = Math.min(90, Math.max(1, Number(url.searchParams.get("days")) || 7));
     const desde = Date.now() - dias * 86_400_000;
     const result = await env.DB.prepare(
-      "SELECT workout_executions.*, (SELECT sessions FROM training_weeks tw WHERE tw.athlete_name=workout_executions.athlete_name AND tw.week_start=workout_executions.week_start LIMIT 1) AS planned_sessions FROM workout_executions WHERE athlete_name = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 30",
+      `SELECT ${executionWithPlanColumns} FROM workout_executions WHERE athlete_name = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 30`,
     ).bind(athleteName, desde).all();
     return Response.json({ executions: result.results.map(executionWithResult), days: dias });
   }
@@ -2722,7 +2728,9 @@ async function studentWorkoutExecutionsApi(request: Request, env: Env, athleteNa
   // Concluir sem número continua valendo: registra a conclusão e deixa claro
   // que não houve como medir, em vez de recusar o registro por completo.
   const resolved = await treinoResolvido(env,athleteName,weekStart,workoutDay,false);
-  const analysis = calculateWorkoutAccuracy(parseActivityResult(importada?.activity_result)?.stages ?? expandStages(resolved.treino?.steps ?? session.steps), {durationSeconds:safeActualMinutes? safeActualMinutes*60:undefined,distanceMeters:safeActualKm?safeActualKm*1000:undefined}, {plannedMinutes,plannedKm});
+  const importedResult = parseActivityResult(importada?.activity_result);
+  const analysis = calculateWorkoutAccuracy(importedResult?.stages.length ? importedResult.stages : expandStages(resolved.treino?.steps ?? session.steps),
+    {durationSeconds:safeActualMinutes? safeActualMinutes*60:undefined,distanceMeters:safeActualKm?safeActualKm*1000:undefined}, {plannedMinutes,plannedKm},importedResult?.workoutPaceEvidence);
   const temMedida=analysis.measured;
 
   if (safeActualMinutes !== null && safeActualKm !== null && paceSeconds === null) {
@@ -2745,7 +2753,7 @@ async function studentWorkoutExecutionsApi(request: Request, env: Env, athleteNa
     plannedMinutes, plannedKm, actualMinutes: safeActualMinutes, actualKm: safeActualKm,
     averageHeartRate: heartRate, averagePaceSeconds: paceSeconds,
     source, fromIntegration: Boolean(importada), note: note || null, createdAt: now,
-    activity_result: parseActivityResult(importada?.activity_result),
+    activity_result: importedResult,
   }, { status: 201 });
 }
 
@@ -2796,11 +2804,11 @@ async function workoutExecutionsApi(request: Request, env: Env): Promise<Respons
       await env.DB.prepare("UPDATE workout_executions SET coach_note=? WHERE id=?")
         .bind(coachNote || null, id).run();
     }
-    const updated = await env.DB.prepare("SELECT * FROM workout_executions WHERE id=? LIMIT 1").bind(id).first();
+    const updated = await env.DB.prepare(`SELECT ${executionWithPlanColumns} FROM workout_executions WHERE id=? LIMIT 1`).bind(id).first();
     return Response.json({ execution: executionWithResult(updated) });
   }
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
-  const result = await env.DB.prepare(`SELECT workout_executions.*, (SELECT sessions FROM training_weeks tw WHERE tw.athlete_name=workout_executions.athlete_name AND tw.week_start=workout_executions.week_start LIMIT 1) AS planned_sessions FROM workout_executions WHERE ${carteira.clausula} ORDER BY created_at DESC LIMIT 100`).bind(...carteira.valores).all();
+  const result = await env.DB.prepare(`SELECT ${executionWithPlanColumns} FROM workout_executions WHERE ${carteira.clausula} ORDER BY created_at DESC LIMIT 100`).bind(...carteira.valores).all();
   return Response.json({ executions: result.results.map(executionWithResult) });
 }
 
@@ -3312,7 +3320,7 @@ async function recordImportedExecution(env: Env, athleteName: string, provider: 
   const plannedKm = Number(matched.session.estimatedKm) > 0 ? Number(matched.session.estimatedKm) : null;
   const minutes = activity.movingSeconds !== null && activity.movingSeconds > 0 ? Math.round(activity.movingSeconds / 60 * 100) / 100 : null;
   const km = activity.distanceMeters !== null && activity.distanceMeters > 0 ? Math.round(activity.distanceMeters / 10) / 100 : null;
-  const analysis = calculateWorkoutAccuracy(details.stages, details.summary, {plannedMinutes,plannedKm});
+  const analysis = calculateWorkoutAccuracy(details.stages, details.summary, {plannedMinutes,plannedKm}, details.workoutPaceEvidence);
   const label = PROVIDERS[provider].label;
   // Enriquece também a conclusão manual que chegou antes do relógio.
   const prior = await env.DB.prepare(`SELECT id FROM workout_executions WHERE athlete_name=? AND week_start=? AND workout_day=?

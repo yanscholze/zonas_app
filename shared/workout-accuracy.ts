@@ -1,6 +1,7 @@
 import type { Metrics, PlannedStage } from './activity-results.ts';
-import {PACE_TOLERANCE_SECONDS,type PaceEvidence} from './pace-adherence.ts';
+import {commonPaceRange,MIN_PACE_SAMPLE_COVERAGE,PACE_TOLERANCE_SECONDS,type PaceEvidence} from './pace-adherence.ts';
 type Stage=PlannedStage & {metrics?:Metrics|null;paceEvidence?:PaceEvidence};
+type PaceScore={score:number;weight:number;main:boolean;source:'samples'|'averages'};
 const positive=(value:unknown):value is number=>typeof value==='number'&&Number.isFinite(value)&&value>0;
 const needsPace=(stage:Stage)=>Boolean(stage.zone&&stage.zone.toLowerCase()!=='livre')||positive(stage.paceFastSeconds);
 export const ACCURACY_TOLERANCE={timeSeconds:300,distanceMeters:100,paceSeconds:PACE_TOLERANCE_SECONDS};
@@ -13,55 +14,74 @@ function volumeAccuracy(actual:number,planned:number,tolerance:number):number{
  const excess=Math.max(0,Math.abs(actual-planned)-tolerance);
  return Math.max(0,100-excess/Math.max(tolerance,planned*.1,1)*100);
 }
-const paceOf=(m:Metrics)=>positive(m.paceSeconds)?m.paceSeconds:positive(m.durationSeconds)&&positive(m.distanceMeters)?m.durationSeconds*1000/m.distanceMeters:undefined;
-export function calculateWorkoutAccuracy(stages:Stage[],summary:Metrics,fallback?:{plannedMinutes:number|null;plannedKm:number|null}){
+const durationOf=(m:Metrics)=>positive(m.durationSeconds)?m.durationSeconds:m.movingSeconds;
+const paceOf=(m:Metrics)=>{
+ const duration=durationOf(m);
+ return positive(m.paceSeconds)?m.paceSeconds:positive(duration)&&positive(m.distanceMeters)?duration*1000/m.distanceMeters:undefined;
+};
+
+function paceAssessment(metrics:Metrics,evidence:PaceEvidence|undefined,fast:number,slow:number):Pick<PaceScore,'score'|'source'>|null{
+ const duration=durationOf(metrics);
+ if(evidence&&positive(evidence.seconds)&&positive(duration)&&evidence.seconds>=duration*MIN_PACE_SAMPLE_COVERAGE){
+  return {score:Math.max(0,Math.min(100,100*evidence.inTargetSeconds/evidence.seconds)),source:'samples'};
+ }
+ const pace=paceOf(metrics);
+ return positive(pace)?{score:rangeAccuracy(pace,fast,slow),source:'averages'}:null;
+}
+
+export function calculateWorkoutAccuracy(stages:Stage[],summary:Metrics,fallback?:{plannedMinutes:number|null;plannedKm:number|null},workoutPaceEvidence?:PaceEvidence){
  const totalTime=stages.reduce((s,v)=>s+(v.seconds||0),0),totalDistance=stages.reduce((s,v)=>s+(v.meters||0),0);
  const weight=(s:Stage)=>s.seconds||s.metrics?.durationSeconds||(s.meters?(s.meters/1000*(s.paceSlowSeconds||300)):1);
  const totalWeight=stages.reduce((sum,s)=>sum+weight(s),0);
- const paceScores:Array<{score:number;weight:number;main:boolean}>=[],volumeScores:Array<{score:number;weight:number;main?:boolean}>=[];
- let totalVolume:number|null=null,timeError=0,distanceError=0,timeMeasured=false,distanceMeasured=false;
- let mappedWeight=0,sampleWeight=0,missingPace=false;
- const mapped=stages.filter(s=>s.metrics&&(positive(s.metrics.durationSeconds)||positive(s.metrics.distanceMeters)||positive(paceOf(s.metrics))||positive(s.paceEvidence?.seconds)));
+ const paceScores:PaceScore[]=[],volumeScores:Array<{score:number;weight:number}>=[];
+ let totalVolume:number|null=null,timeError=0,distanceError=0,timeMeasured=0,distanceMeasured=0;
+ let mappedWeight=0,missingPace=false;
+ const mapped=stages.filter(s=>s.metrics&&(positive(durationOf(s.metrics))||positive(s.metrics.distanceMeters)||positive(paceOf(s.metrics))||positive(s.paceEvidence?.seconds)));
  for(const stage of mapped){
   const metrics=stage.metrics!,w=weight(stage);mappedWeight+=w;
-  if(positive(stage.meters)&&metrics.distanceMeters!==undefined){distanceError+=Math.abs(metrics.distanceMeters-stage.meters);distanceMeasured=true}
-  else if(positive(stage.seconds)&&metrics.durationSeconds!==undefined){timeError+=Math.abs(metrics.durationSeconds-stage.seconds);timeMeasured=true}
+  const duration=durationOf(metrics);
+  if(positive(stage.meters)&&positive(metrics.distanceMeters)){distanceError+=Math.abs(metrics.distanceMeters-stage.meters);distanceMeasured++}
+  else if(!positive(stage.meters)&&positive(stage.seconds)&&positive(duration)){timeError+=Math.abs(duration-stage.seconds);timeMeasured++}
   if(!needsPace(stage))continue;
   if(!positive(stage.paceFastSeconds)||!positive(stage.paceSlowSeconds)){missingPace=true;continue}
-  const evidence=stage.paceEvidence,pace=paceOf(metrics);
-  if(evidence&&evidence.seconds>0){
-   const duration=metrics.durationSeconds||evidence.seconds;
-   const coverage=Math.min(1,(evidence.seconds+2)/duration);
-   paceScores.push({score:Math.min(100,100*evidence.inTargetSeconds/evidence.seconds)*coverage,weight:w,main:stage.intensity==='active'});sampleWeight+=w;
-  }else if(positive(pace))paceScores.push({score:rangeAccuracy(pace,stage.paceFastSeconds,stage.paceSlowSeconds),weight:w,main:stage.intensity==='active'});
+  const assessment=paceAssessment(metrics,stage.paceEvidence,stage.paceFastSeconds,stage.paceSlowSeconds);
+  if(assessment)paceScores.push({...assessment,weight:w,main:stage.intensity==='active'});
   else missingPace=true;
  }
  const allTime=stages.length>0&&stages.every(s=>!positive(s.meters)&&positive(s.seconds));
  const allDistance=stages.length>0&&stages.every(s=>positive(s.meters));
- if(allTime&&summary.durationSeconds!==undefined)totalVolume=volumeAccuracy(summary.durationSeconds,totalTime,ACCURACY_TOLERANCE.timeSeconds);
- else if(allDistance&&summary.distanceMeters!==undefined)totalVolume=volumeAccuracy(summary.distanceMeters,totalDistance,ACCURACY_TOLERANCE.distanceMeters);
+ const summaryDuration=durationOf(summary);
+ // Quando todas as etapas foram medidas, voltas adicionais ficam fora do volume prescrito.
+ if(allTime&&timeMeasured<stages.length&&positive(summaryDuration))totalVolume=volumeAccuracy(summaryDuration,totalTime,ACCURACY_TOLERANCE.timeSeconds);
+ else if(allDistance&&distanceMeasured<stages.length&&positive(summary.distanceMeters))totalVolume=volumeAccuracy(summary.distanceMeters,totalDistance,ACCURACY_TOLERANCE.distanceMeters);
  if(!mapped.length&&stages.length){
-  const samePace=stages.every(s=>s.paceFastSeconds===stages[0].paceFastSeconds&&s.paceSlowSeconds===stages[0].paceSlowSeconds);
-  const pace=paceOf(summary);
-  if(samePace&&positive(stages[0].paceFastSeconds)&&positive(stages[0].paceSlowSeconds)&&positive(pace))paceScores.push({score:rangeAccuracy(pace,stages[0].paceFastSeconds,stages[0].paceSlowSeconds),weight:1,main:true});
+  const range=commonPaceRange(stages);
+  const assessment=range&&paceAssessment(summary,workoutPaceEvidence,range.fast,range.slow);
+  if(assessment)paceScores.push({...assessment,weight:1,main:true});
   else if(stages.some(needsPace))missingPace=true;
   if((allTime||allDistance)&&totalVolume!==null&&!missingPace)mappedWeight=totalWeight;
  }
  if(!stages.length&&fallback){
-  if(positive(fallback.plannedMinutes)&&summary.durationSeconds!==undefined)volumeScores.push({score:volumeAccuracy(summary.durationSeconds,fallback.plannedMinutes*60,ACCURACY_TOLERANCE.timeSeconds),weight:1});
-  if(positive(fallback.plannedKm)&&summary.distanceMeters!==undefined)volumeScores.push({score:volumeAccuracy(summary.distanceMeters,fallback.plannedKm*1000,ACCURACY_TOLERANCE.distanceMeters),weight:1});
+  if(positive(fallback.plannedMinutes)&&positive(summaryDuration))volumeScores.push({score:volumeAccuracy(summaryDuration,fallback.plannedMinutes*60,ACCURACY_TOLERANCE.timeSeconds),weight:1});
+  if(positive(fallback.plannedKm)&&positive(summary.distanceMeters))volumeScores.push({score:volumeAccuracy(summary.distanceMeters,fallback.plannedKm*1000,ACCURACY_TOLERANCE.distanceMeters),weight:1});
  }
  const average=(rows:Array<{score:number;weight:number}>)=>{const weight=rows.reduce((s,v)=>s+v.weight,0);return weight?rows.reduce((s,v)=>s+v.score*v.weight,0)/weight:null};
  const stageTime=timeMeasured?volumeAccuracy(totalTime+timeError,totalTime,ACCURACY_TOLERANCE.timeSeconds):null;
  const stageDistance=distanceMeasured?volumeAccuracy(totalDistance+distanceError,totalDistance,ACCURACY_TOLERANCE.distanceMeters):null;
  const volumes=[totalVolume,stageTime,stageDistance,average(volumeScores)].filter((v):v is number=>v!==null);
- const volume=volumes.length?Math.min(...volumes):null,overallPace=average(paceScores),mainPace=average(paceScores.filter(s=>s.main));
+ const mainScores=paceScores.filter(s=>s.main);
+ const fromAverage=(score:PaceScore)=>score.source==='averages';
+ const volume=volumes.length?Math.min(...volumes):null,overallPace=average(paceScores),mainPace=average(mainScores);
  const pace=overallPace===null?null:Math.min(overallPace,mainPace??overallPace);
  const coverage=totalWeight?Math.min(1,mappedWeight/totalWeight):1;
- const measured=!missingPace&&(volume!==null||pace!==null);
+ // Uma média fora da faixa pode conter vários minutos dentro dela.
+ const estimatedZero=(overallPace===0&&paceScores.some(fromAverage))||(mainPace===0&&mainScores.some(fromAverage));
+ const measured=!missingPace&&!estimatedZero&&coverage>0&&(volume!==null||pace!==null);
  const correct=measured?Math.round((volume??100)*(pace??100)/100*coverage):0;
- const precision=!measured?'none':pace===null?'volume':sampleWeight>0?'samples':'averages';
- const classification=!measured?(mapped.length||Object.values(summary).some(positive)?'Dados insuficientes para avaliar':'Concluído sem medição'):coverage<.995?'Avaliação parcial':correct>=80?'Dentro do planejado':correct>=60?'Parcialmente correto':'Fora do planejado';
- const note=!measured?'Não foi possível verificar as zonas/ritmos prescritos; volume isolado não comprova acerto.':`${precision==='samples'?'Ritmo avaliado pelos pontos registrados':precision==='averages'?'Estimativa pelo ritmo médio das etapas':'Apenas volume, sem zona-alvo'}. Cobertura das etapas: ${Math.round(coverage*100)}%. Tolerância total: 5 min ou 100 m; ritmo: ±${PACE_TOLERANCE_SECONDS} s/km. Aquecimento não compensa ritmo errado na parte principal.`;
+ const precision=!measured?'none':pace===null?'volume':paceScores.some(fromAverage)?'averages':'samples';
+ const classification=!measured?(estimatedZero?'Ritmo médio fora da faixa':mapped.length||Object.values(summary).some(positive)?'Dados insuficientes para avaliar':'Concluído sem medição'):coverage<.995?'Avaliação parcial':correct>=80?'Dentro do planejado':correct>=60?'Parcialmente correto':'Fora do planejado';
+ const details=[pace===null?null:`Ritmo ${Math.round(pace)}%`,volume===null?null:`volume ${Math.round(volume)}%`].filter(Boolean).join(' · ');
+ const method=precision==='samples'?'Ritmo avaliado pelos pontos registrados':precision==='averages'?'Estimativa pelo ritmo médio disponível':'Volume do treino livre';
+ const note=estimatedZero?'O ritmo médio ficou fora da faixa. Faltam amostras suficientes para calcular o tempo dentro dela.':!measured?'Não foi possível verificar as zonas ou os ritmos prescritos com os dados disponíveis.':`${method}. ${details}. Cobertura da prescrição de ${Math.round(coverage*100)}%. Margens de 5 min ou 100 m no volume e ±${PACE_TOLERANCE_SECONDS} s/km no ritmo.`;
  return {correct,wrong:measured?100-correct:0,classification,measured,precision,coverage:Math.round(coverage*100),volumeScore:volume,paceScore:pace,note};
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {calculateWorkoutAccuracy,rangeAccuracy} from '../shared/workout-accuracy.ts';
 import {relocateWorkout,scheduledDays,weekDaysFrom,orderTrainingDays} from '../shared/schedule-days.ts';
 import {paceSegments,measuredPaceEvidence} from '../shared/pace-adherence.ts';
+import {buildActivityResult} from '../shared/activity-results.ts';
 const base={index:0,label:'Corrida',activity:'run',intensity:'active',zone:'Z2',seconds:1200,meters:null,paceFastSeconds:300,paceSlowSeconds:360};
 test('all paces inside the prescribed band earn full credit without penalizing estimated distance',()=>{
  for(const pace of [300,320,360]){
@@ -27,19 +28,30 @@ test('five minutes or one hundred metres of total volume deviation are allowed, 
  assert.equal(calculateWorkoutAccuracy([shortWarmup,mainOnTime],{durationSeconds:3300}).correct,100);
  const distance={...base,seconds:null,meters:10000,metrics:{durationSeconds:3267,distanceMeters:9900,paceSeconds:330}};
  assert.equal(calculateWorkoutAccuracy([distance],distance.metrics).correct,100);
- assert.equal(calculateWorkoutAccuracy([{...timed,metrics:{...timed.metrics,paceSeconds:400}}],timed.metrics).correct,0);
+ const outside=calculateWorkoutAccuracy([{...timed,metrics:{...timed.metrics,paceSeconds:400}}],timed.metrics);
+ assert.equal(outside.classification,'Ritmo médio fora da faixa');
+ assert.equal(outside.measured,false);
 });
 test('wrong main efforts cannot be compensated by exact volume or a long correct warmup',()=>{
  const warmup={...base,intensity:'warmup',seconds:1800,metrics:{durationSeconds:1800,paceSeconds:330}};
  const main={...base,index:1,seconds:120,paceFastSeconds:240,paceSlowSeconds:270,metrics:{durationSeconds:120,paceSeconds:330}};
- assert.equal(calculateWorkoutAccuracy([warmup,main],{durationSeconds:1920}).correct,0);
+ const unconfirmed=calculateWorkoutAccuracy([warmup,main],{durationSeconds:1920});
+ assert.equal(unconfirmed.measured,false);
+ const measuredMain={...main,paceEvidence:{seconds:120,inTargetSeconds:0,source:'samples'}};
+ const measuredWarmup={...warmup,paceEvidence:{seconds:1800,inTargetSeconds:1800,source:'samples'}};
+ const confirmed=calculateWorkoutAccuracy([measuredWarmup,measuredMain],{durationSeconds:1920});
+ assert.equal(confirmed.wrong,100);
+ assert.equal(confirmed.measured,true);
 });
 test('pace samples detect alternating outside-zone running even when the average is perfect',()=>{
  const raw={metricDescriptors:[{key:'sumDuration',metricsIndex:1},{key:'directSpeed',metricsIndex:0}],activityDetailMetrics:[{metrics:[1000/250,0]},{metrics:[1000/410,30]},{metrics:[1000/250,60]}]};
  const evidence=measuredPaceEvidence(paceSegments(raw),[{start:0,end:60}],300,360);
  assert.equal(evidence.seconds,60);assert.equal(evidence.inTargetSeconds,0);
  const s={...base,seconds:60,metrics:{durationSeconds:60,paceSeconds:330},paceEvidence:evidence};
- assert.equal(calculateWorkoutAccuracy([s],{durationSeconds:60}).correct,0);
+ const score=calculateWorkoutAccuracy([s],{durationSeconds:60});
+ assert.equal(score.correct,0);
+ assert.equal(score.wrong,100);
+ assert.equal(score.precision,'samples');
 });
 test('unmapped planned work and missing numeric zones cannot produce full credit',()=>{
  const first={...base,seconds:600,metrics:{durationSeconds:600,paceSeconds:330}};
@@ -71,4 +83,42 @@ test('a heart-rate sample alone does not become a fully covered pace or volume s
  const onlyHeartRate={...libre,metrics:{averageHeartRate:140}};
  const timed={...libre,index:1,metrics:{durationSeconds:600}};
  assert.equal(calculateWorkoutAccuracy([onlyHeartRate,timed],{durationSeconds:1200}).correct,50);
+});
+
+test('a few out-of-zone GPS seconds do not overrule a 40-minute stage with its mean in Z2',()=>{
+ const metrics={durationSeconds:2400,distanceMeters:5000};
+ const stage={...base,seconds:2400,paceFastSeconds:460,paceSlowSeconds:500,metrics,
+  paceEvidence:{seconds:12,inTargetSeconds:0,source:'samples'}};
+ const score=calculateWorkoutAccuracy([stage],metrics);
+ assert.equal(score.correct,100);
+ assert.equal(score.precision,'averages');
+ const outside=calculateWorkoutAccuracy([stage],{durationSeconds:2400,distanceMeters:4750});
+ assert.equal(outside.correct,100,'the identified stage is used instead of the activity mean');
+ const outsideStage={...stage,metrics:{durationSeconds:2400,distanceMeters:4750}};
+ const outsideScore=calculateWorkoutAccuracy([outsideStage],outsideStage.metrics);
+ assert.equal(outsideScore.classification,'Ritmo médio fora da faixa');
+ assert.equal(outsideScore.wrong,0,'the mean alone cannot establish 100% outside');
+});
+
+test('unassigned extra time does not erase the score of completely measured prescribed stages',()=>{
+ const metrics={durationSeconds:1200,distanceMeters:3500};
+ const stage={...base,metrics,paceEvidence:{seconds:1200,inTargetSeconds:1080,source:'samples'}};
+ const score=calculateWorkoutAccuracy([stage],{durationSeconds:2100,distanceMeters:5000});
+ assert.equal(score.volumeScore,100);
+ assert.equal(score.correct,90);
+ assert.equal(score.wrong,10);
+});
+
+test('a constant pace target uses whole-workout Garmin samples without inventing stage laps',()=>{
+ const plannedSteps=[{label:'Rodagem',seconds:600,zone:'Z2',target:{paceFastSeconds:300,paceSlowSeconds:360}}];
+ const charts={metricDescriptors:[{key:'sumDuration',metricsIndex:1},{key:'directSpeed',metricsIndex:0}],
+  activityDetailMetrics:Array.from({length:61},(_,index)=>({metrics:[1000/(index<48?330:700),index*10]}))};
+ const result=buildActivityResult({provider:'Garmin',activityId:'test',startedAt:1,plannedSteps,workoutMatch:'date',
+  raw:{duration:600,distance:1626,charts,splits:{lapDTOs:[{duration:330,distance:1000},{duration:270,distance:626}]}}});
+ assert.ok(result.laps.every(lap=>lap.stageIndex===null));
+ assert.equal(result.workoutPaceEvidence.inTargetSeconds,480);
+ assert.equal(calculateWorkoutAccuracy(result.stages,result.summary).measured,false,'the mean by itself cannot determine the score');
+ const score=calculateWorkoutAccuracy(result.stages,result.summary,undefined,result.workoutPaceEvidence);
+ assert.equal(score.correct,80);
+ assert.equal(score.precision,'samples');
 });

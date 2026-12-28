@@ -7,6 +7,7 @@ import { tableSql } from '../db/sql.ts';
 import { dateInSaoPaulo, weekStartOf, workoutDayOf } from '../worker/integrations.ts';
 import { shiftIsoDate, weekDaysFrom } from '../shared/schedule-days.ts';
 import { readEditorSteps, saveEditorSteps, moveEditorStep } from '../shared/workout-editor.ts';
+import { buildActivityResult } from '../shared/activity-results.ts';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const encryptionKey='test-only-encryption-key';
@@ -114,9 +115,37 @@ test('a Z2 without a pace never earns 100% by volume and old results are correct
   workout.steps[0].pace='7:00–6:30/km';
   f.insert('UPDATE training_weeks SET sessions=?',JSON.stringify({[weekday]:workout}));
   const recovered=await read();
-  assert.equal(recovered.accuracy_precision,'averages');
-  assert.equal(recovered.correct_percentage,0);
-  assert.equal(recovered.wrong_percentage,100);
+  assert.equal(recovered.accuracy_precision,'none');
+  assert.equal(recovered.classification,'Ritmo médio fora da faixa');
+  assert.equal(recovered.wrong_percentage,0,'the historical mean cannot prove all samples were outside');
+ }finally{f.sqlite.close()}
+});
+
+test('coach history reassesses four athletes with the same plan and different Garmin evidence',async()=>{
+ const f=await fixture(),coach='c'.repeat(64);
+ const target={zone:'Z2',paceFastSeconds:460,paceSlowSeconds:500};
+ const plannedSteps=[{label:'Rodagem',seconds:2400,target}];
+ const fixtures=[
+  {id:'short-gps',meters:5000,sampled:12,inRange:0,expected:100,precision:'averages'},
+  {id:'extra-lap',meters:5000,sampled:2400,inRange:2160,extra:900,expected:90,precision:'samples'},
+  {id:'all-outside',meters:4000,sampled:2400,inRange:0,expected:0,precision:'samples'},
+  {id:'mean-only',meters:4750,sampled:0,inRange:0,expected:0,precision:'none'},
+ ];
+ try{
+  for(const scenario of fixtures){
+   f.insert("INSERT INTO athletes (id,name,initials,distance,phase,week,next_workout,coach_email,created_at) VALUES (?,?,'AT','5 km','Base','1','Rodagem','coach@exemplo.test',?)",scenario.id,scenario.id,startedAt);
+   const result=buildActivityResult({provider:'Garmin',activityId:scenario.id,startedAt,plannedSteps,workoutMatch:'workout-id',
+    raw:{duration:2400+(scenario.extra??0),distance:scenario.meters,stepMetrics:[{stepIndex:0,duration:2400,distance:scenario.meters}]}});
+   if(scenario.sampled)result.stages[0].paceEvidence={seconds:scenario.sampled,inTargetSeconds:scenario.inRange,source:'samples'};
+   f.insert("INSERT INTO workout_executions (id,athlete_name,week_start,workout_day,planned_minutes,planned_km,actual_minutes,actual_km,correct_percentage,wrong_percentage,classification,source,created_at,status,activity_result) VALUES (?,?,?,?,40,'8',?,?,0,100,'Fora do planejado','Garmin',?,'Concluído',?)",scenario.id,scenario.id,weekStart,day,result.summary.durationSeconds/60,String(scenario.meters/1000),startedAt,JSON.stringify(result));
+  }
+  const read=await(await f.request('/api/workout-executions','GET',null,coach)).json();
+  for(const scenario of fixtures){
+   const row=read.executions.find(item=>item.id===scenario.id);
+   assert.equal(row.correct_percentage,scenario.expected,scenario.id);
+   assert.equal(row.accuracy_precision,scenario.precision,scenario.id);
+   assert.equal(row.wrong_percentage,scenario.precision==='none'?0:100-scenario.expected,scenario.id);
+  }
  }finally{f.sqlite.close()}
 });
 
